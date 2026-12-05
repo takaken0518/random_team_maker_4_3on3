@@ -150,6 +150,7 @@ export function createDoubleEliminationTournament(teams, { shuffle = true, seedT
         loserTeamIndex: null,
         status: 'pending', // 'pending' | 'ready' | 'completed' | 'bye' | 'inactive'
         isAutoResolved: false,
+        stationId: null,
       };
       matches[id] = match;
       roundMatchIds.push(id);
@@ -218,6 +219,7 @@ export function createDoubleEliminationTournament(teams, { shuffle = true, seedT
           loserTeamIndex: null,
           status: 'pending',
           isAutoResolved: false,
+          stationId: null,
         };
         matches[id] = match;
         roundMatchIds.push(id);
@@ -256,6 +258,7 @@ export function createDoubleEliminationTournament(teams, { shuffle = true, seedT
     loserTeamIndex: null,
     status: 'pending',
     isAutoResolved: false,
+    stationId: null,
   };
   matches[gfMatch.id] = gfMatch;
 
@@ -278,6 +281,7 @@ export function createDoubleEliminationTournament(teams, { shuffle = true, seedT
     loserTeamIndex: null,
     status: 'inactive',
     isAutoResolved: false,
+    stationId: null,
   };
   matches[gfResetMatch.id] = gfResetMatch;
 
@@ -371,12 +375,13 @@ export function recalculateTournament(tournament) {
     m.teamA = slotA;
     m.teamB = slotB;
 
-    // 対戦カードが変わった場合は手動勝敗とスコアをリセット
+    // 対戦カードが変わった場合は手動勝敗とスコア、対戦台をリセット
     if (prevTeamA !== slotA.teamIndex || prevTeamB !== slotB.teamIndex) {
       if (prevTeamA !== null || prevTeamB !== null) {
         m.manualWinnerSlot = null;
         m.scoreA = 0;
         m.scoreB = 0;
+        m.stationId = null;
       }
     }
 
@@ -387,6 +392,7 @@ export function recalculateTournament(tournament) {
       m.winnerTeamIndex = null;
       m.loserTeamIndex = null;
       m.manualWinnerSlot = null;
+      m.stationId = null;
       continue;
     }
 
@@ -397,6 +403,7 @@ export function recalculateTournament(tournament) {
       m.winnerTeamIndex = slotA.teamIndex;
       m.loserTeamIndex = null;
       m.manualWinnerSlot = 'A';
+      m.stationId = null;
       continue;
     }
     if (slotB.state === 'TEAM' && slotA.state === 'BYE') {
@@ -405,6 +412,7 @@ export function recalculateTournament(tournament) {
       m.winnerTeamIndex = slotB.teamIndex;
       m.loserTeamIndex = null;
       m.manualWinnerSlot = 'B';
+      m.stationId = null;
       continue;
     }
 
@@ -415,10 +423,12 @@ export function recalculateTournament(tournament) {
         m.status = 'completed';
         m.winnerTeamIndex = slotA.teamIndex;
         m.loserTeamIndex = slotB.teamIndex;
+        m.stationId = null;
       } else if (m.manualWinnerSlot === 'B') {
         m.status = 'completed';
         m.winnerTeamIndex = slotB.teamIndex;
         m.loserTeamIndex = slotA.teamIndex;
+        m.stationId = null;
       } else {
         m.status = 'ready';
         m.winnerTeamIndex = null;
@@ -455,6 +465,7 @@ export function recalculateTournament(tournament) {
         gf2.loserTeamIndex = null;
         gf2.scoreA = 0;
         gf2.scoreB = 0;
+        gf2.stationId = null;
       } else if (gf1.manualWinnerSlot === 'B') {
         // Losers側 (slot B) が勝利 → ブラケットリセット発動 (GF-M2 へ)
         tournament.needsReset = true;
@@ -466,16 +477,19 @@ export function recalculateTournament(tournament) {
           gf2.manualWinnerSlot = null;
           gf2.scoreA = 0;
           gf2.scoreB = 0;
+          gf2.stationId = null;
         }
         if (gf2.manualWinnerSlot === 'A') {
           gf2.status = 'completed';
           gf2.winnerTeamIndex = gf2.teamA.teamIndex;
           gf2.loserTeamIndex = gf2.teamB.teamIndex;
+          gf2.stationId = null;
           tournament.championTeamIndex = gf2.winnerTeamIndex;
         } else if (gf2.manualWinnerSlot === 'B') {
           gf2.status = 'completed';
           gf2.winnerTeamIndex = gf2.teamB.teamIndex;
           gf2.loserTeamIndex = gf2.teamA.teamIndex;
+          gf2.stationId = null;
           tournament.championTeamIndex = gf2.winnerTeamIndex;
         } else {
           gf2.status = 'ready';
@@ -492,10 +506,125 @@ export function recalculateTournament(tournament) {
       gf2.loserTeamIndex = null;
       gf2.scoreA = 0;
       gf2.scoreB = 0;
+      gf2.stationId = null;
     }
   }
 
   return tournament;
+}
+
+/**
+ * 各対戦台の使用中・空き・予約状況を集計する
+ * 進行中 (`status === 'ready'`) のマッチに割り当てられている台を「使用中」、それ以外を「空き」と定義する
+ */
+export function getStationOccupancy(tournament, stations = []) {
+  const occupiedMap = new Map();
+  const reservedMap = new Map();
+
+  if (tournament && tournament.matches) {
+    for (const m of Object.values(tournament.matches)) {
+      if (!m || !m.stationId) continue;
+      if (m.status === 'ready') {
+        if (!occupiedMap.has(m.stationId)) occupiedMap.set(m.stationId, []);
+        occupiedMap.get(m.stationId).push(m);
+      } else if (m.status === 'pending') {
+        if (!reservedMap.has(m.stationId)) reservedMap.set(m.stationId, []);
+        reservedMap.get(m.stationId).push(m);
+      }
+    }
+  }
+
+  const list = Array.isArray(stations) ? stations : [];
+  const freeStations = list.filter(st => !occupiedMap.has(st.id));
+  const autoFreeStations = freeStations.filter(st => st.autoAssign !== false);
+
+  const stationStatuses = list.map(st => {
+    const activeMatches = occupiedMap.get(st.id) || [];
+    const reservedMatches = reservedMap.get(st.id) || [];
+    return {
+      station: st,
+      activeMatches,
+      activeMatch: activeMatches[0] || null,
+      reservedMatches,
+      isOccupied: activeMatches.length > 0,
+      isConflict: activeMatches.length > 1,
+    };
+  });
+
+  return {
+    occupiedMap,
+    reservedMap,
+    freeStations,
+    autoFreeStations,
+    stationStatuses,
+  };
+}
+
+/**
+ * 自動割当用の進行可能マッチ優先度（数値が小さいほど優先）
+ */
+export function getReadyMatchPriority(match) {
+  if (!match) return 9999;
+  if (match.bracket === 'winners') {
+    const r = match.round || 1;
+    return r === 1 ? 1 : (r - 1) * 2;
+  }
+  if (match.bracket === 'losers') {
+    const lr = match.round || 1;
+    return lr + 1;
+  }
+  return 990 + (match.round || 1);
+}
+
+/**
+ * 対戦台が未設定の進行可能 (`ready`) マッチを優先度順に取得
+ */
+export function getUnassignedReadyMatches(tournament) {
+  if (!tournament || !tournament.matches) return [];
+  const bracketOrder = { winners: 0, losers: 1, finals: 2 };
+
+  return Object.values(tournament.matches)
+    .filter(m => m && m.status === 'ready' && !m.stationId)
+    .sort((a, b) => {
+      const pa = getReadyMatchPriority(a);
+      const pb = getReadyMatchPriority(b);
+      if (pa !== pb) return pa - pb;
+      const ba = bracketOrder[a.bracket] ?? 9;
+      const bb = bracketOrder[b.bracket] ?? 9;
+      if (ba !== bb) return ba - bb;
+      const ia = a.indexInRound ?? 0;
+      const ib = b.indexInRound ?? 0;
+      if (ia !== ib) return ia - ib;
+      return (a.number ?? 0) - (b.number ?? 0);
+    });
+}
+
+/**
+ * 空いている自動割当対象台を、未割当の `ready` 試合へ順番に割り当てる（ミューテーション版）
+ * @returns {Array<{ matchId: string, matchCode: string, stationId: string, stationName: string }>}
+ */
+export function autoAssignFreeStationsInPlace(tournament, stations = []) {
+  if (!tournament || !tournament.matches) return [];
+  const { autoFreeStations } = getStationOccupancy(tournament, stations);
+  if (autoFreeStations.length === 0) return [];
+
+  const waitingMatches = getUnassignedReadyMatches(tournament);
+  if (waitingMatches.length === 0) return [];
+
+  const assigned = [];
+  const count = Math.min(autoFreeStations.length, waitingMatches.length);
+  for (let i = 0; i < count; i++) {
+    const st = autoFreeStations[i];
+    const match = waitingMatches[i];
+    match.stationId = st.id;
+    assigned.push({
+      matchId: match.id,
+      matchCode: match.code,
+      stationId: st.id,
+      stationName: st.name,
+    });
+  }
+  return assigned;
 }
 
 /**
@@ -505,6 +634,9 @@ export function generateAndSaveTournament({ shuffle = true } = {}) {
   const state = store.getState();
   if (!state.teams || state.teams.length < 2) return null;
   const tournament = createDoubleEliminationTournament(state.teams, { shuffle });
+  if (state.settings?.autoAssignStations) {
+    autoAssignFreeStationsInPlace(tournament, state.settings.stations);
+  }
   store.setState({ tournament });
   return tournament;
 }
@@ -534,6 +666,9 @@ export function updateMatchResult(matchId, { winnerSlot, scoreA, scoreB }) {
   }
 
   recalculateTournament(tournament);
+  if (state.settings?.autoAssignStations) {
+    autoAssignFreeStationsInPlace(tournament, state.settings.stations);
+  }
   store.setState({ tournament });
   return tournament;
 }
@@ -549,6 +684,9 @@ export function resetTournamentResults() {
     shuffle: false,
     seedTeamIndices: t.seedTeamIndices,
   });
+  if (state.settings?.autoAssignStations) {
+    autoAssignFreeStationsInPlace(fresh, state.settings.stations);
+  }
   store.setState({ tournament: fresh });
   return fresh;
 }
@@ -613,7 +751,218 @@ export function swapTournamentSlots(from, to) {
   }
 
   recalculateTournament(tournament);
+  if (state.settings?.autoAssignStations) {
+    autoAssignFreeStationsInPlace(tournament, state.settings.stations);
+  }
   store.setState({ tournament });
   return tournament;
+}
+
+/**
+ * 現在の全 `ready` 未割当試合に、空いている台を一括で自動割り当てする
+ */
+export function autoAssignAllStations() {
+  const state = store.getState();
+  const tournament = state.tournament;
+  const stations = state.settings?.stations || [];
+  if (!tournament || !tournament.matches) {
+    return { tournament: null, assigned: [] };
+  }
+  const assigned = autoAssignFreeStationsInPlace(tournament, stations);
+  if (assigned.length > 0) {
+    store.setState({ tournament });
+  }
+  return { tournament, assigned };
+}
+
+/**
+ * 指定された1つの `ready` 試合に、空いている台を1つ自動で割り当てる
+ */
+export function autoAssignStationToMatch(matchId) {
+  const state = store.getState();
+  const tournament = state.tournament;
+  const stations = state.settings?.stations || [];
+  const match = tournament?.matches?.[matchId];
+  if (!match || match.status !== 'ready') {
+    return { ok: false, reason: 'invalid_match' };
+  }
+  if (match.stationId) {
+    return { ok: false, reason: 'already_assigned' };
+  }
+  const { autoFreeStations } = getStationOccupancy(tournament, stations);
+  if (autoFreeStations.length === 0) {
+    return { ok: false, reason: 'no_free_station' };
+  }
+  const station = autoFreeStations[0];
+  match.stationId = station.id;
+  store.setState({ tournament });
+  return { ok: true, tournament, match, station };
+}
+
+/**
+ * 空いている指定台に、待ち試合の中で最も優先度の高い試合を割り当てる
+ */
+export function assignNextMatchToStation(stationId) {
+  const state = store.getState();
+  const tournament = state.tournament;
+  const stations = state.settings?.stations || [];
+  const station = stations.find(st => st.id === stationId);
+  if (!tournament || !tournament.matches || !station) {
+    return { ok: false, reason: 'not_found' };
+  }
+  const { occupiedMap } = getStationOccupancy(tournament, stations);
+  if (occupiedMap.has(station.id)) {
+    return { ok: false, reason: 'station_occupied' };
+  }
+  const waiting = getUnassignedReadyMatches(tournament);
+  if (waiting.length === 0) {
+    return { ok: false, reason: 'no_waiting_match' };
+  }
+  const match = waiting[0];
+  match.stationId = station.id;
+  store.setState({ tournament });
+  return { ok: true, tournament, match, station };
+}
+
+/**
+ * 試合の対戦台を手動で設定または解除する
+ * `ready` 試合同士で同じ台を選んだ場合は、前の試合から台を移動して二重割当を防ぐ
+ */
+export function setMatchStation(matchId, stationId) {
+  const state = store.getState();
+  const tournament = state.tournament;
+  const stations = state.settings?.stations || [];
+  const match = tournament?.matches?.[matchId];
+  if (!match) return null;
+  if (match.status !== 'ready' && match.status !== 'pending') return null;
+
+  const nextStationId = stationId ? String(stationId) : null;
+  const station = nextStationId ? (stations.find(st => st.id === nextStationId) || null) : null;
+  if (nextStationId && !station) return null;
+
+  let movedFromMatch = null;
+  if (nextStationId && match.status === 'ready') {
+    for (const other of Object.values(tournament.matches)) {
+      if (other && other.id !== match.id && other.status === 'ready' && other.stationId === nextStationId) {
+        other.stationId = null;
+        movedFromMatch = { id: other.id, code: other.code };
+        break;
+      }
+    }
+  }
+
+  match.stationId = nextStationId;
+  store.setState({ tournament });
+  return { tournament, match, station, movedFromMatch };
+}
+
+/**
+ * 全マッチの対戦台割り当てを解除する
+ */
+export function clearAllMatchStations() {
+  const state = store.getState();
+  const tournament = state.tournament;
+  if (!tournament || !tournament.matches) return 0;
+
+  let cleared = 0;
+  for (const m of Object.values(tournament.matches)) {
+    if (m && m.stationId) {
+      m.stationId = null;
+      cleared++;
+    }
+  }
+  if (cleared > 0) {
+    store.setState({ tournament });
+  }
+  return cleared;
+}
+
+/**
+ * 対戦台設定リストおよび自動割当モードを保存する
+ */
+export function saveStationsConfig(rawStations, { autoAssignStations } = {}) {
+  const state = store.getState();
+  const usedIds = new Set();
+  const normalized = [];
+
+  (Array.isArray(rawStations) ? rawStations : []).forEach((item, idx) => {
+    if (!item || typeof item !== 'object') return;
+    const name = String(item.name ?? '').trim();
+    if (!name) return;
+    let id = String(item.id ?? '').trim() || `st-${idx + 1}`;
+    while (usedIds.has(id)) {
+      id = `${id}-${idx + 1}`;
+    }
+    usedIds.add(id);
+    normalized.push({
+      id,
+      name,
+      autoAssign: item.autoAssign !== false,
+    });
+  });
+
+  const nextAutoAssign = autoAssignStations !== undefined
+    ? Boolean(autoAssignStations)
+    : Boolean(state.settings?.autoAssignStations);
+
+  const nextSettings = {
+    ...state.settings,
+    stations: normalized,
+    autoAssignStations: nextAutoAssign,
+  };
+
+  const validIds = new Set(normalized.map(st => st.id));
+  const tournament = state.tournament;
+  if (tournament && tournament.matches) {
+    for (const m of Object.values(tournament.matches)) {
+      if (m && m.stationId && !validIds.has(m.stationId)) {
+        m.stationId = null;
+      }
+    }
+  }
+
+  let assigned = [];
+  if (nextAutoAssign && tournament) {
+    assigned = autoAssignFreeStationsInPlace(tournament, normalized);
+  }
+
+  store.setState({
+    settings: nextSettings,
+    tournament,
+  });
+
+  return {
+    stations: normalized,
+    autoAssignStations: nextAutoAssign,
+    assigned,
+  };
+}
+
+/**
+ * 空き台の自動割当モードを切り替え、ON時は即時割り当てを実行する
+ */
+export function toggleAutoAssignStations(forceValue = null) {
+  const state = store.getState();
+  const nextEnabled = forceValue === null
+    ? !Boolean(state.settings?.autoAssignStations)
+    : Boolean(forceValue);
+
+  const nextSettings = {
+    ...state.settings,
+    autoAssignStations: nextEnabled,
+  };
+
+  const tournament = state.tournament;
+  let assigned = [];
+  if (nextEnabled && tournament) {
+    assigned = autoAssignFreeStationsInPlace(tournament, nextSettings.stations || []);
+  }
+
+  store.setState({
+    settings: nextSettings,
+    tournament,
+  });
+
+  return { enabled: nextEnabled, assigned };
 }
 

@@ -11,6 +11,7 @@
  */
 
 import { store } from './state.js';
+import { sessionSync } from './session-sync.js';
 import { createPlayer, SAMPLE_PLAYERS, recommendedTeamCount } from './participants.js';
 import { initializeDraft, getCurrentStep, renameTeam } from './draft-engine.js';
 
@@ -115,7 +116,11 @@ function syncUrlParams(team) {
   } else {
     url.searchParams.delete('fighter');
   }
-  if (team) {
+  if (sessionSync.sessionId) {
+    url.searchParams.set('session', sessionSync.sessionId);
+    url.searchParams.delete('edit');
+    url.searchParams.delete('data');
+  } else if (team) {
     url.searchParams.set('data', encodeTeamSnapshot(team));
   }
   window.history.replaceState(null, '', url.toString());
@@ -129,7 +134,11 @@ function buildObsUrl(team) {
   url.searchParams.set('hud', '0');
   const showFighter = fighterOverride !== null ? fighterOverride : (store.getState().settings.showFighter !== false);
   url.searchParams.set('fighter', showFighter ? '1' : '0');
-  if (team) {
+  if (sessionSync.sessionId) {
+    url.searchParams.set('session', sessionSync.sessionId);
+    url.searchParams.delete('edit');
+    url.searchParams.delete('data');
+  } else if (team) {
     url.searchParams.set('data', encodeTeamSnapshot(team));
   }
   return url.toString();
@@ -205,7 +214,9 @@ function render() {
     ? fighterOverride
     : (state.settings.showFighter !== false);
 
-  document.body.className = `obs-team-page bg-${bgMode}${showFighter ? '' : ' hide-fighter'}`;
+  const readonly = !sessionSync.canEdit();
+  document.body.className = `obs-team-page bg-${bgMode}${showFighter ? '' : ' hide-fighter'}${readonly ? ' is-readonly' : ''}`;
+  if (dom.btnRename) dom.btnRename.classList.toggle('is-hidden', readonly);
 
   const bgNames = { transparent: 'OBS透過', dark: 'ダーク', stage: 'ステージ' };
   dom.bgLabel.textContent = bgNames[bgMode] || bgMode;
@@ -233,9 +244,10 @@ function render() {
   }
 }
 
-function init() {
+async function init() {
+  const urlSessionId = params.get('session')?.trim() || '';
   const current = store.getState();
-  if (current.players.length === 0 && !embeddedTeam) {
+  if (!urlSessionId && current.players.length === 0 && !embeddedTeam) {
     const players = SAMPLE_PLAYERS.map(([n, f]) => createPlayer(n, f));
     initializeDraft(players, recommendedTeamCount(players.length), 'round');
   }
@@ -244,7 +256,13 @@ function init() {
     dom.helperBar.classList.add('is-hidden');
   }
 
-  store.subscribe(render);
+  store.subscribe((state, meta) => {
+    if (meta?.source === 'local') {
+      sessionSync.schedulePush(state);
+    }
+    render();
+  });
+  sessionSync.subscribeStatus(() => render());
   render();
 
   dom.teamTabs.addEventListener('click', (e) => {
@@ -258,6 +276,7 @@ function init() {
 
   if (dom.btnRename) {
     dom.btnRename.addEventListener('click', () => {
+      if (!sessionSync.canEdit()) return;
       const state = store.getState();
       const { team, index } = resolveTeam(state);
       if (!team) return;
@@ -332,6 +351,10 @@ function init() {
       render();
     }
   });
+
+  if (urlSessionId) {
+    await sessionSync.init({ store });
+  }
 }
 
 document.addEventListener('DOMContentLoaded', init);

@@ -36,6 +36,11 @@
         </div>
       </div>
       <div class="header-stats">
+        <button type="button" class="session-pill is-local" id="btn-session-pill" title="セッション保存・共有設定を開く">
+          <span class="session-pill-dot" aria-hidden="true"></span>
+          <span class="session-pill-label" id="session-pill-label">ローカル保存</span>
+          <span class="session-pill-role" id="session-pill-role">LOCAL</span>
+        </button>
         <div class="view-switcher" role="tablist" aria-label="画面モード切替">
           <button type="button" class="view-tab is-active" id="tab-view-draft" role="tab" aria-selected="true">
             🎲 チームドラフト
@@ -58,6 +63,18 @@
         </div>
       </div>
     </header>
+
+    <!-- 閲覧専用モードバナー -->
+    <div id="readonly-banner" class="readonly-banner panel is-hidden" role="status" aria-live="polite">
+      <div class="readonly-banner-info">
+        <span class="readonly-badge">VIEW ONLY</span>
+        <span id="readonly-banner-text">閲覧専用モード — 運営の進行がリアルタイムで自動反映されます</span>
+      </div>
+      <div class="readonly-banner-actions">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-banner-copy-url">🔗 閲覧URLコピー</button>
+        <button type="button" class="btn btn-accent btn-sm" id="btn-banner-unlock">🔑 運営キーで編集</button>
+      </div>
+    </div>
 
     <div id="draft-view-container">
       <!-- ルーレットステージ -->
@@ -122,11 +139,39 @@
           <a href="bracket.html" target="_blank" rel="noopener" class="btn btn-secondary" id="link-obs-bracket">
             📺 OBS用トーナメント単体ページ
           </a>
+          <button type="button" class="btn btn-accent" id="btn-share-viewer-tournament">
+            <span>🔗 参加者用URLをコピー</span>
+          </button>
           <button type="button" class="btn btn-secondary" id="btn-back-to-draft">
             ← チーム一覧に戻る
           </button>
         </div>
       </div>
+
+      <section class="station-panel panel" id="station-panel" aria-label="対戦台管理">
+        <div class="station-panel-header">
+          <div class="station-panel-info">
+            <span class="meta-label">MATCH STATIONS</span>
+            <span class="station-summary-badge" id="station-summary-badge">空き 0 / 0台</span>
+            <span class="station-waiting-badge is-hidden" id="station-waiting-badge">割当待ち 0試合</span>
+          </div>
+          <div class="station-panel-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-auto-station" aria-pressed="false" title="試合の生成・終了時に空いている台を自動で割り当てます">
+              ⚡ 自動割当: <strong id="auto-station-label">OFF</strong>
+            </button>
+            <button type="button" class="btn btn-accent btn-sm" id="btn-auto-assign-stations">
+              ⚡ 空き台を一括割当
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-all-stations">
+              ✕ 台割当クリア
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-open-stations">
+              ⚙ 対戦台設定
+            </button>
+          </div>
+        </div>
+        <div class="station-chips" id="station-chips" role="list" aria-label="対戦台一覧"></div>
+      </section>
 
       <div id="tournament-bracket-mount"></div>
     </section>
@@ -146,11 +191,17 @@
     <button type="button" class="btn btn-secondary" id="btn-open-participants">
       <span>👥 参加者・チーム設定</span>
     </button>
+    <button type="button" class="btn btn-secondary" id="btn-open-session">
+      <span>☁ セッション共有</span>
+    </button>
     <button type="button" class="btn btn-secondary" id="btn-toggle-fighter" aria-pressed="true">
       <span>🎮 ファイター: <strong id="fighter-mode-label">表示</strong></span>
     </button>
     <button type="button" class="btn btn-secondary" id="btn-toggle-bg">
       <span>📺 背景: <strong id="bg-mode-label">ダーク</strong></span>
+    </button>
+    <button type="button" class="btn btn-secondary" id="btn-share-viewer">
+      <span>🔗 参加者用URL共有</span>
     </button>
     <button type="button" class="btn btn-danger" id="btn-reset">
       <span>🔄 リセット</span>
@@ -254,6 +305,101 @@
     </div>
   </div>
 
+  <!-- 参加者用閲覧URL共有モーダル -->
+  <div class="modal-overlay" id="modal-share-viewer" role="dialog" aria-modal="true"
+    aria-labelledby="modal-title-share-viewer" aria-hidden="true">
+    <div class="modal-container" style="max-width: 600px;">
+      <div class="modal-header">
+        <h2 class="modal-title" id="modal-title-share-viewer">参加者用 閲覧URLの共有</h2>
+        <button type="button" class="modal-close-btn" id="btn-close-share-viewer" aria-label="閉じる">&times;</button>
+      </div>
+      <div class="modal-body share-modal-body">
+        <p class="modal-text">
+          このURLでは<strong>チームの編集・メンバー入替・抽選・トーナメント勝敗操作</strong>は一切できません。<br>
+          <small>URL自体に現在のチーム構成と試合結果が埋め込まれるため、サーバー設定なしでDiscord等に貼ってそのまま共有できます。</small>
+        </p>
+
+        <fieldset class="form-group fieldset-reset">
+          <legend class="form-label">開いたときの初期表示タブ</legend>
+          <div class="radio-row">
+            <label class="radio-label"><input type="radio" name="share-initial-tab" value="teams" checked> 👥 チーム一覧</label>
+            <label class="radio-label"><input type="radio" name="share-initial-tab" value="tournament"> 🏆 トーナメント表</label>
+          </div>
+        </fieldset>
+
+        <div class="form-group">
+          <label class="form-label" for="input-share-url">参加者向け共有URL</label>
+          <input type="text" id="input-share-url" class="form-input share-url-input" readonly value="">
+          <p class="share-meta-note" id="share-url-note">※ ドラフト変更や試合結果を更新した後は、このURLを再度コピーして共有してください。</p>
+        </div>
+      </div>
+      <div class="modal-footer share-modal-actions">
+        <a href="view.html" target="_blank" rel="noopener" class="btn btn-secondary" id="link-preview-viewer">👁 プレビューを開く</a>
+        <button type="button" class="btn btn-primary" id="btn-copy-share-url">📋 URLをコピー</button>
+        <button type="button" class="btn btn-secondary" id="btn-cancel-share-viewer">閉じる</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 対戦台設定モーダル -->
+  <div class="modal-overlay" id="modal-stations" role="dialog" aria-modal="true"
+    aria-labelledby="modal-title-stations" aria-hidden="true">
+    <div class="modal-container" style="max-width: 620px;">
+      <div class="modal-header">
+        <h2 class="modal-title" id="modal-title-stations">対戦台設定</h2>
+        <button type="button" class="modal-close-btn" id="btn-close-stations" aria-label="閉じる">&times;</button>
+      </div>
+
+      <div class="modal-body station-modal-body">
+        <div class="form-group">
+          <label class="form-label" for="input-station-count">台数から一括生成</label>
+          <div class="station-presets-row">
+            <div class="stepper">
+              <button type="button" class="btn btn-secondary stepper-btn" id="btn-station-count-minus"
+                aria-label="台数を減らす">−</button>
+              <input type="number" id="input-station-count" class="form-input stepper-input" min="1" max="32" value="4">
+              <button type="button" class="btn btn-secondary stepper-btn" id="btn-station-count-plus"
+                aria-label="台数を増やす">＋</button>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-generate-stations">1番台〜N番台で生成</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-add-stream-station">＋ 配信台を追加</button>
+          </div>
+          <p class="hint-text">「自動」をOFFにした台（例: 配信台）は、空き台自動割当の対象から除外され、手動選択時のみ使用されます。</p>
+        </div>
+
+        <form class="station-add-form" id="station-add-form" autocomplete="off">
+          <div class="field-cell">
+            <label class="field-mini-label" for="input-station-name">新しい対戦台を追加</label>
+            <input type="text" id="input-station-name" class="form-input" placeholder="例: 5番台 / 配信台B" maxlength="24">
+          </div>
+          <label class="radio-label station-add-auto-label">
+            <input type="checkbox" id="input-station-auto" checked> 自動対象
+          </label>
+          <button type="submit" class="btn btn-accent btn-sm" id="btn-add-station">追加</button>
+        </form>
+
+        <div class="form-group">
+          <div class="station-list-header">
+            <span class="form-label">登録済みの対戦台 <span class="count-badge" id="station-edit-count">0</span></span>
+          </div>
+          <ol class="station-edit-list" id="station-edit-list"></ol>
+        </div>
+
+        <div class="form-group">
+          <label class="radio-label">
+            <input type="checkbox" id="checkbox-auto-assign-stations">
+            <span>空き台の自動割当モードをONにする（試合生成・終了時に空いた台へ自動で次の試合を割り当てます）</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="btn-cancel-stations">キャンセル</button>
+        <button type="button" class="btn btn-primary" id="btn-save-stations">設定を保存</button>
+      </div>
+    </div>
+  </div>
+
   <!-- リセット確認 -->
   <div class="modal-overlay" id="modal-reset" role="alertdialog" aria-modal="true" aria-labelledby="modal-title-reset"
     aria-describedby="modal-desc-reset" aria-hidden="true">
@@ -270,6 +416,183 @@
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" id="btn-cancel-reset">キャンセル</button>
         <button type="button" class="btn btn-danger" id="btn-confirm-reset">リセットする</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- セッション共有・保存モーダル -->
+  <div class="modal-overlay" id="modal-session" role="dialog" aria-modal="true"
+    aria-labelledby="modal-title-session" aria-hidden="true">
+    <div class="modal-container modal-session-container">
+      <div class="modal-header">
+        <h2 class="modal-title" id="modal-title-session">セッション共有・保存</h2>
+        <button type="button" class="modal-close-btn" id="btn-close-session" aria-label="閉じる">&times;</button>
+      </div>
+
+      <div class="modal-body session-modal-body">
+        <!-- ローカルモード用ビュー -->
+        <div id="session-view-local">
+          <div class="session-box">
+            <h3 class="section-title">新しい共有セッションを作成</h3>
+            <p class="hint-text">現在のチーム振り分け・トーナメント進行・開いているタブをクラウドに保存し、同じ URL で複数人がリアルタイムに閲覧できるようにします。</p>
+            <form id="form-create-session" class="session-form-stack" autocomplete="off">
+              <div class="field-cell">
+                <label class="field-mini-label" for="input-session-title">セッション名（大会名など）</label>
+                <input type="text" id="input-session-title" class="form-input" placeholder="例: 第5回 FOF 3on3 予選" maxlength="60">
+              </div>
+              <div class="field-cell">
+                <label class="field-mini-label" for="input-session-edit-key">運営用編集キー（任意・8文字以上 / 空欄で自動生成）</label>
+                <input type="text" id="input-session-edit-key" class="form-input" placeholder="空欄ならランダムなキーを自動発行" maxlength="64">
+              </div>
+              <div class="session-form-actions">
+                <button type="submit" class="btn btn-primary" id="btn-create-session">☁ 共有セッションを作成して開始</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="session-box">
+            <h3 class="section-title">既存のセッションを開く</h3>
+            <form id="form-join-session" class="session-url-row" autocomplete="off">
+              <input type="text" id="input-join-session" class="form-input" placeholder="共有URL または セッションID を貼り付け">
+              <button type="submit" class="btn btn-accent" id="btn-join-session">開く</button>
+            </form>
+          </div>
+
+          <div class="session-box">
+            <h3 class="section-title">最近のセッション</h3>
+            <ul class="recent-session-list" id="recent-sessions-list"></ul>
+          </div>
+        </div>
+
+        <!-- オンラインセッション接続中ビュー -->
+        <div id="session-view-active" class="is-hidden">
+          <div class="session-status-bar" id="session-status-bar">
+            <div class="session-status-main">
+              <span class="session-role-badge" id="session-active-role-badge">運営</span>
+              <span class="session-id-tag">ID: <strong id="session-active-id">-</strong></span>
+            </div>
+            <div class="session-status-meta" id="session-active-sync-meta">同期待機中</div>
+          </div>
+          <p class="session-error-msg is-hidden" id="session-active-error" role="alert"></p>
+
+          <div class="session-box" id="session-title-box">
+            <label class="field-mini-label" for="input-active-session-title">セッション名</label>
+            <div class="session-url-row">
+              <input type="text" id="input-active-session-title" class="form-input" maxlength="60">
+              <button type="button" class="btn btn-secondary" id="btn-save-session-title">変更を保存</button>
+            </div>
+          </div>
+
+          <div class="session-box">
+            <h3 class="section-title">閲覧用 URL（参加者・視聴者に配布）</h3>
+            <p class="hint-text">この URL を開いた人は閲覧専用になり、運営の抽選や勝敗入力がリアルタイムで自動反映されます。</p>
+            <div class="session-url-row">
+              <input type="text" id="input-view-url" class="form-input" readonly>
+              <button type="button" class="btn btn-primary" id="btn-copy-view-url">📋 コピー</button>
+            </div>
+            <div class="session-obs-row">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-obs-bracket">📺 OBS用トーナメントURLをコピー</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-obs-team">📺 OBS用チームカードURLをコピー</button>
+            </div>
+          </div>
+
+          <!-- 運営専用エリア -->
+          <div class="session-box session-organizer-box" id="session-organizer-box">
+            <h3 class="section-title">運営（編集）用キー・URL <span class="warn-badge">取扱注意</span></h3>
+            <p class="hint-text">配信画面に映さないようご注意ください。別端末で運営操作を引き継ぐときに使います。</p>
+            <div class="field-cell">
+              <label class="field-mini-label" for="input-edit-url">運営用 URL</label>
+              <div class="session-url-row">
+                <input type="password" id="input-edit-url" class="form-input" readonly>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-edit-key-vis">👁 表示</button>
+                <button type="button" class="btn btn-accent btn-sm" id="btn-copy-edit-url">📋 URLコピー</button>
+              </div>
+            </div>
+            <div class="field-cell">
+              <label class="field-mini-label" for="input-edit-key-display">編集キー</label>
+              <div class="session-url-row">
+                <input type="password" id="input-edit-key-display" class="form-input" readonly>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-edit-key">📋 キーコピー</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-force-sync">↻ 今すぐ同期</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 閲覧者用：運営モード解除エリア -->
+          <div class="session-box session-viewer-unlock-box is-hidden" id="session-viewer-unlock-box">
+            <h3 class="section-title">運営として操作する</h3>
+            <p class="hint-text">編集キーを入力すると、このブラウザからチームの振り分けやトナメ進行を編集できるようになります。</p>
+            <div class="session-url-row">
+              <input type="password" id="input-unlock-edit-key" class="form-input" placeholder="編集キー（8文字以上）" autocomplete="off">
+              <button type="button" class="btn btn-accent" id="btn-unlock-edit-mode">🔑 編集を有効化</button>
+            </div>
+          </div>
+
+          <div class="session-leave-row">
+            <button type="button" class="btn btn-danger btn-sm" id="btn-leave-session">🔌 セッションを閉じてローカル保存に戻る</button>
+          </div>
+        </div>
+
+        <!-- Firebase 接続設定（未設定時は展開・設定済み時は折りたたみ） -->
+        <details class="firebase-config-details" id="firebase-config-details">
+          <summary class="firebase-config-summary">
+            <span>⚙ Firebase 接続設定</span>
+            <span class="firebase-config-badge" id="firebase-config-status-text">未設定</span>
+          </summary>
+          <div class="firebase-config-body">
+            <p class="hint-text">
+              GitHub Pages 上で全員が共有セッションを使えるようにするには、<code>FIREBASE_SETUP.md</code> の手順に従って
+              <code>js/firebase-config.js</code> に Firebase の設定を貼り付けてデプロイしてください。<br>
+              デプロイ前にこのブラウザだけで動作確認したい場合は、下に <code>firebaseConfig</code>（または <code>databaseURL</code>）を貼り付けて一時保存できます。
+            </p>
+            <textarea id="textarea-firebase-config" class="form-input firebase-config-textarea" rows="4"
+              placeholder='例: { "apiKey": "...", "databaseURL": "https://your-project-default-rtdb.asia-southeast1.firebasedatabase.app", ... }'></textarea>
+            <div class="session-form-actions">
+              <button type="button" class="btn btn-accent btn-sm" id="btn-save-firebase-config">このブラウザに一時保存</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-firebase-config">一時設定を削除</button>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="btn-footer-close-session">閉じる</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 参加者用URL共有モーダル -->
+  <div class="modal-overlay" id="modal-share-viewer" role="dialog" aria-modal="true"
+    aria-labelledby="modal-title-share-viewer" aria-hidden="true">
+    <div class="modal-container" style="max-width: 600px;">
+      <div class="modal-header">
+        <h2 class="modal-title" id="modal-title-share-viewer">参加者用閲覧ページのURL共有</h2>
+        <button type="button" class="modal-close-btn" id="btn-close-share-viewer" aria-label="閉じる">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-text">
+          チーム編集やトーナメント操作ができない<strong>閲覧専用ページ</strong>のURLです。現在のチーム編成とトーナメント結果がURL自体に埋め込まれます。<br>
+          <small>※ 試合結果やチーム構成を更新した際は、最新のURLを改めて参加者に共有してください。</small>
+        </p>
+
+        <fieldset class="form-group fieldset-reset">
+          <legend class="form-label">開いたときの初期表示タブ</legend>
+          <div class="radio-row">
+            <label class="radio-label"><input type="radio" name="share-initial-tab" value="teams" checked> 👥 チーム一覧</label>
+            <label class="radio-label"><input type="radio" name="share-initial-tab" value="tournament" id="radio-share-tab-tournament"> 🏆 トーナメント表</label>
+          </div>
+        </fieldset>
+
+        <div class="form-group">
+          <label class="form-label" for="input-share-url">参加者配布用URL</label>
+          <input type="text" id="input-share-url" class="form-input share-url-input" readonly value="生成中...">
+          <p class="share-meta-note" id="share-url-note"></p>
+        </div>
+      </div>
+      <div class="modal-footer share-modal-actions">
+        <a href="view.html" target="_blank" rel="noopener" class="btn btn-secondary" id="link-preview-viewer">👁 プレビューを開く</a>
+        <button type="button" class="btn btn-primary" id="btn-copy-share-url">📋 URLをコピー</button>
+        <button type="button" class="btn btn-secondary" id="btn-cancel-share-viewer">閉じる</button>
       </div>
     </div>
   </div>

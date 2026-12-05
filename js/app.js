@@ -2,7 +2,20 @@
  * app.js - メインコントローラー（UI描画・参加者管理・ドラフト進行）
  */
 
-import { store } from './state.js';
+import { store, createDefaultStations } from './state.js';
+import {
+  sessionSync,
+  parseSessionInput,
+  buildSessionUrls,
+  getRecentSessions,
+  removeRecentSession,
+} from './session-sync.js';
+import {
+  getFirebaseConfig,
+  parseFirebaseConfigInput,
+  saveLocalFirebaseConfig,
+  clearLocalFirebaseConfig,
+} from './firebase-config.js';
 import {
   createPlayer, readCsvFile, validateTeamConfig, recommendedTeamCount, SAMPLE_PLAYERS,
 } from './participants.js';
@@ -11,11 +24,14 @@ import {
 } from './draft-engine.js';
 import {
   generateAndSaveTournament, updateMatchResult, resetTournamentResults, swapTournamentSlots,
+  getStationOccupancy, getUnassignedReadyMatches, autoAssignAllStations, autoAssignStationToMatch,
+  assignNextMatchToStation, setMatchStation, clearAllMatchStations, saveStationsConfig, toggleAutoAssignStations,
 } from './tournament-engine.js';
 import {
-  renderTournamentBracket, encodeTournamentSnapshot,
+  renderTournamentBracket, renderStationChips, encodeTournamentSnapshot,
   captureBracketAnimationSnapshot, applyBracketProgressionAnimations, renderBracketConnectors,
 } from './bracket-renderer.js';
+import { buildViewerUrl } from './share-codec.js';
 import { animation } from './animation.js';
 import { sound } from './audio.js';
 
@@ -44,7 +60,17 @@ const dom = {
   btnToggleBg: $('btn-toggle-bg'),
   bgModeLabel: $('bg-mode-label'),
   btnReset: $('btn-reset'),
+  btnShareViewer: $('btn-share-viewer'),
+  btnShareViewerTournament: $('btn-share-viewer-tournament'),
   formationOverlay: $('formation-overlay'),
+  // 共有モーダル
+  modalShareViewer: $('modal-share-viewer'),
+  btnCloseShareViewer: $('btn-close-share-viewer'),
+  btnCancelShareViewer: $('btn-cancel-share-viewer'),
+  inputShareUrl: $('input-share-url'),
+  shareUrlNote: $('share-url-note'),
+  linkPreviewViewer: $('link-preview-viewer'),
+  btnCopyShareUrl: $('btn-copy-share-url'),
   // ビュー切替 & トーナメント
   tabViewDraft: $('tab-view-draft'),
   tabViewTournament: $('tab-view-tournament'),
@@ -59,6 +85,32 @@ const dom = {
   btnBackToDraft: $('btn-back-to-draft'),
   tournamentMetaBadge: $('tournament-meta-badge'),
   tournamentBracketMount: $('tournament-bracket-mount'),
+  // 対戦台管理バー
+  stationPanel: $('station-panel'),
+  stationSummaryBadge: $('station-summary-badge'),
+  stationWaitingBadge: $('station-waiting-badge'),
+  btnToggleAutoStation: $('btn-toggle-auto-station'),
+  autoStationLabel: $('auto-station-label'),
+  btnAutoAssignStations: $('btn-auto-assign-stations'),
+  btnClearAllStations: $('btn-clear-all-stations'),
+  btnOpenStations: $('btn-open-stations'),
+  stationChips: $('station-chips'),
+  // 対戦台設定モーダル
+  modalStations: $('modal-stations'),
+  btnCloseStations: $('btn-close-stations'),
+  btnCancelStations: $('btn-cancel-stations'),
+  btnSaveStations: $('btn-save-stations'),
+  inputStationCount: $('input-station-count'),
+  btnStationCountMinus: $('btn-station-count-minus'),
+  btnStationCountPlus: $('btn-station-count-plus'),
+  btnGenerateStations: $('btn-generate-stations'),
+  btnAddStreamStation: $('btn-add-stream-station'),
+  stationAddForm: $('station-add-form'),
+  inputStationName: $('input-station-name'),
+  inputStationAuto: $('input-station-auto'),
+  stationEditCount: $('station-edit-count'),
+  stationEditList: $('station-edit-list'),
+  checkboxAutoAssignStations: $('checkbox-auto-assign-stations'),
   // 参加者モーダル
   modalParticipants: $('modal-participants'),
   playerForm: $('player-form'),
@@ -88,6 +140,55 @@ const dom = {
   btnConfirmReset: $('btn-confirm-reset'),
   btnCancelReset: $('btn-cancel-reset'),
   btnCloseReset: $('btn-close-reset'),
+  // セッション共有
+  btnSessionPill: $('btn-session-pill'),
+  sessionPillLabel: $('session-pill-label'),
+  sessionPillRole: $('session-pill-role'),
+  readonlyBanner: $('readonly-banner'),
+  readonlyBannerText: $('readonly-banner-text'),
+  btnBannerCopyUrl: $('btn-banner-copy-url'),
+  btnBannerUnlock: $('btn-banner-unlock'),
+  btnOpenSession: $('btn-open-session'),
+  modalSession: $('modal-session'),
+  btnCloseSession: $('btn-close-session'),
+  btnFooterCloseSession: $('btn-footer-close-session'),
+  sessionViewLocal: $('session-view-local'),
+  formCreateSession: $('form-create-session'),
+  inputSessionTitle: $('input-session-title'),
+  inputSessionEditKey: $('input-session-edit-key'),
+  btnCreateSession: $('btn-create-session'),
+  formJoinSession: $('form-join-session'),
+  inputJoinSession: $('input-join-session'),
+  btnJoinSession: $('btn-join-session'),
+  recentSessionsList: $('recent-sessions-list'),
+  sessionViewActive: $('session-view-active'),
+  sessionActiveRoleBadge: $('session-active-role-badge'),
+  sessionActiveId: $('session-active-id'),
+  sessionActiveSyncMeta: $('session-active-sync-meta'),
+  sessionActiveError: $('session-active-error'),
+  sessionTitleBox: $('session-title-box'),
+  inputActiveSessionTitle: $('input-active-session-title'),
+  btnSaveSessionTitle: $('btn-save-session-title'),
+  inputViewUrl: $('input-view-url'),
+  btnCopyViewUrl: $('btn-copy-view-url'),
+  btnCopyObsBracket: $('btn-copy-obs-bracket'),
+  btnCopyObsTeam: $('btn-copy-obs-team'),
+  sessionOrganizerBox: $('session-organizer-box'),
+  inputEditUrl: $('input-edit-url'),
+  btnToggleEditKeyVis: $('btn-toggle-edit-key-vis'),
+  btnCopyEditUrl: $('btn-copy-edit-url'),
+  inputEditKeyDisplay: $('input-edit-key-display'),
+  btnCopyEditKey: $('btn-copy-edit-key'),
+  btnForceSync: $('btn-force-sync'),
+  sessionViewerUnlockBox: $('session-viewer-unlock-box'),
+  inputUnlockEditKey: $('input-unlock-edit-key'),
+  btnUnlockEditMode: $('btn-unlock-edit-mode'),
+  btnLeaveSession: $('btn-leave-session'),
+  firebaseConfigDetails: $('firebase-config-details'),
+  firebaseConfigStatusText: $('firebase-config-status-text'),
+  textareaFirebaseConfig: $('textarea-firebase-config'),
+  btnSaveFirebaseConfig: $('btn-save-firebase-config'),
+  btnClearFirebaseConfig: $('btn-clear-firebase-config'),
   toast: $('toast'),
 };
 
@@ -103,8 +204,31 @@ let teamCountTouched = false;
 let lastFocusedBeforeModal = null;
 // 現在のメイン表示モード ('draft' | 'tournament')
 let activeView = 'draft';
+// リモートから最後に受け取った表示タブ（他操作で閲覧者のローカル切替を奪わないため）
+let lastRemoteActiveView = null;
+// 編集キー表示トグル
+let editKeyVisible = false;
 // トーナメント進行差分検知用スナップショット
 let lastBracketSnapshot = null;
+
+function isReadOnly() {
+  return !sessionSync.canEdit();
+}
+
+async function copyTextToClipboard(text, successMsg) {
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(successMsg);
+  } catch {
+    prompt('以下をコピーしてください:', text);
+  }
+}
+
+// モーダル編集中の対戦台リスト
+let editingStations = [];
+// 対戦台ジャンプハイライトタイマー
+let stationHighlightTimer = null;
 
 function escapeHtml(str) {
   return String(str ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -120,6 +244,9 @@ function showToast(message, duration = 2600) {
 
 function getActiveModal() {
   if (dom.modalParticipants.classList.contains('is-active')) return dom.modalParticipants;
+  if (dom.modalStations && dom.modalStations.classList.contains('is-active')) return dom.modalStations;
+  if (dom.modalShareViewer && dom.modalShareViewer.classList.contains('is-active')) return dom.modalShareViewer;
+  if (dom.modalSession && dom.modalSession.classList.contains('is-active')) return dom.modalSession;
   if (dom.modalReset.classList.contains('is-active')) return dom.modalReset;
   return null;
 }
@@ -136,7 +263,7 @@ function trapModalFocus(e) {
   const modal = getActiveModal();
   if (!modal) return;
   const focusables = Array.from(
-    modal.querySelectorAll('button:not(:disabled):not(.is-hidden), input:not(:disabled):not([hidden]), [tabindex]:not([tabindex="-1"])')
+    modal.querySelectorAll('button:not(:disabled):not(.is-hidden), input:not(:disabled):not([hidden]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')
   ).filter(el => el.offsetParent !== null);
   if (focusables.length === 0) return;
 
@@ -173,14 +300,18 @@ function renderUI(state) {
   dom.statUnits.textContent = state.teams.length;
   dom.stageRemaining.textContent = state.undrawnPlayerIds.length;
 
-  dom.btnDrawNext.disabled = state.isSpinning || done >= total || total === 0;
-  dom.btnUndo.disabled = state.isSpinning || state.history.length === 0;
+  const readonly = isReadOnly();
+  dom.btnDrawNext.disabled = readonly || state.isSpinning || done >= total || total === 0;
+  dom.btnUndo.disabled = readonly || state.isSpinning || state.history.length === 0;
 
   // ステージ
   if (total === 0) {
     setStageTarget(null);
-    dom.stageStatus.textContent = 'NO DATA';
-    setStageSystemLabel('NO DATA', '参加者を登録してください');
+    dom.stageStatus.textContent = sessionSync.isOnlineSession() && sessionSync.status === 'connecting' ? 'SYNCING' : 'NO DATA';
+    setStageSystemLabel(
+      sessionSync.isOnlineSession() && sessionSync.status === 'connecting' ? 'LOADING...' : 'NO DATA',
+      sessionSync.isOnlineSession() && sessionSync.status === 'connecting' ? 'セッションデータを読み込み中' : '参加者を登録してください'
+    );
     if (dom.stageTournamentCta) dom.stageTournamentCta.classList.add('is-hidden');
   } else if (!step) {
     setStageTarget(null);
@@ -189,31 +320,37 @@ function renderUI(state) {
       setStageSystemLabel('ALL UNITS READY', '全チーム確定');
     }
     if (dom.stageTournamentCta) {
-      dom.stageTournamentCta.classList.toggle('is-hidden', state.isSpinning || state.teams.length < 2);
+      const hideCta = state.isSpinning || state.teams.length < 2 || (readonly && !state.tournament);
+      dom.stageTournamentCta.classList.toggle('is-hidden', hideCta);
       if (dom.btnStageCreateTournament) {
-        dom.btnStageCreateTournament.textContent = state.tournament
-          ? '🏆 ダブルイリミネーション・トーナメント表を開く'
-          : '🏆 ダブルイリミネーション・トーナメントをランダム作成';
+        if (state.tournament) {
+          dom.btnStageCreateTournament.textContent = '🏆 ダブルイリミネーション・トーナメント表を開く';
+        } else {
+          dom.btnStageCreateTournament.textContent = '🏆 ダブルイリミネーション・トーナメントをランダム作成';
+        }
       }
     }
   } else {
     setStageTarget(step, state.teams[step.teamIndex]);
     dom.stageStatus.textContent = state.isSpinning ? 'SCANNING' : 'STANDBY';
     if (!state.isSpinning && done === 0) {
-      setStageSystemLabel('READY', 'Space で抽選開始');
+      setStageSystemLabel('READY', readonly ? '運営の抽選開始を待機中' : 'Space で抽選開始');
     }
     if (dom.stageTournamentCta) dom.stageTournamentCta.classList.add('is-hidden');
   }
 
   if (dom.btnOpenTournament) {
-    dom.btnOpenTournament.disabled = state.isSpinning || state.teams.length < 2;
+    dom.btnOpenTournament.disabled = state.isSpinning || state.teams.length < 2 || (readonly && !state.tournament);
     dom.btnOpenTournament.innerHTML = state.tournament
       ? '<span>🏆 トーナメント表</span>'
       : '<span>🏆 トーナメント作成</span>';
   }
+  if (dom.btnShareViewer) {
+    dom.btnShareViewer.disabled = state.teams.length === 0;
+  }
 
   const showFighter = state.settings.showFighter !== false;
-  document.body.className = `bg-${state.settings.bgMode}${showFighter ? '' : ' hide-fighter'}`;
+  document.body.className = `bg-${state.settings.bgMode}${showFighter ? '' : ' hide-fighter'}${readonly ? ' is-readonly' : ''}`;
   const bgNames = { dark: 'ダーク', transparent: 'OBS透過', stage: 'ステージ' };
   dom.bgModeLabel.textContent = bgNames[state.settings.bgMode] || state.settings.bgMode;
   if (dom.fighterModeLabel) {
@@ -227,7 +364,7 @@ function renderUI(state) {
   renderTournamentSection(state);
 }
 
-function switchView(view) {
+function switchView(view, { persist = true } = {}) {
   activeView = view === 'tournament' ? 'tournament' : 'draft';
   const isTournament = activeView === 'tournament';
 
@@ -243,6 +380,10 @@ function switchView(view) {
     dom.tabViewTournament.setAttribute('aria-selected', String(isTournament));
   }
 
+  if (persist && !isReadOnly()) {
+    store.setActiveView(activeView);
+  }
+
   if (isTournament && dom.tournamentBracketMount) {
     const state = store.getState();
     requestAnimationFrame(() => {
@@ -251,9 +392,49 @@ function switchView(view) {
   }
 }
 
+function renderStationPanel(state) {
+  if (!dom.stationPanel) return;
+  const t = state.tournament;
+  const stations = state.settings?.stations || [];
+  const autoEnabled = Boolean(state.settings?.autoAssignStations);
+  const { freeStations, autoFreeStations } = getStationOccupancy(t, stations);
+  const waitingMatches = getUnassignedReadyMatches(t);
+  const assignedCount = t && t.matches
+    ? Object.values(t.matches).filter(m => m && m.stationId).length
+    : 0;
+
+  if (dom.stationSummaryBadge) {
+    dom.stationSummaryBadge.textContent = stations.length > 0
+      ? `空き ${freeStations.length} / ${stations.length}台`
+      : '台未設定';
+    dom.stationSummaryBadge.classList.toggle('is-full', stations.length > 0 && freeStations.length === 0);
+  }
+  if (dom.stationWaitingBadge) {
+    dom.stationWaitingBadge.textContent = `割当待ち ${waitingMatches.length}試合`;
+    dom.stationWaitingBadge.classList.toggle('is-hidden', !t || waitingMatches.length === 0);
+  }
+  if (dom.btnToggleAutoStation) {
+    dom.btnToggleAutoStation.setAttribute('aria-pressed', String(autoEnabled));
+    dom.btnToggleAutoStation.classList.toggle('is-active', autoEnabled);
+  }
+  if (dom.autoStationLabel) {
+    dom.autoStationLabel.textContent = autoEnabled ? 'ON' : 'OFF';
+  }
+  if (dom.btnAutoAssignStations) {
+    dom.btnAutoAssignStations.disabled = !t || autoFreeStations.length === 0 || waitingMatches.length === 0;
+  }
+  if (dom.btnClearAllStations) {
+    dom.btnClearAllStations.disabled = !t || assignedCount === 0;
+  }
+  if (dom.stationChips) {
+    dom.stationChips.innerHTML = renderStationChips(t, state.teams, stations);
+  }
+}
+
 function renderTournamentSection(state) {
   if (!dom.tournamentBracketMount) return;
   const t = state.tournament;
+  const stations = state.settings?.stations || [];
   if (dom.tournamentMetaBadge) {
     if (t) {
       const byeCount = t.bracketSize - t.teamCount;
@@ -265,11 +446,19 @@ function renderTournamentSection(state) {
     }
   }
   if (dom.linkObsBracket) {
-    const snap = encodeTournamentSnapshot(state);
-    dom.linkObsBracket.href = snap ? `bracket.html?data=${encodeURIComponent(snap)}` : 'bracket.html';
+    if (sessionSync.sessionId) {
+      dom.linkObsBracket.href = `bracket.html?session=${encodeURIComponent(sessionSync.sessionId)}`;
+    } else {
+      const snap = encodeTournamentSnapshot(state);
+      dom.linkObsBracket.href = snap ? `bracket.html?data=${encodeURIComponent(snap)}` : 'bracket.html';
+    }
   }
+  renderStationPanel(state);
   const prevSnap = lastBracketSnapshot;
-  dom.tournamentBracketMount.innerHTML = renderTournamentBracket(t, state.teams, { interactive: true });
+  dom.tournamentBracketMount.innerHTML = renderTournamentBracket(t, state.teams, {
+    interactive: !isReadOnly(),
+    stations,
+  });
   if (t && prevSnap && prevSnap.createdAt === t.createdAt) {
     applyBracketProgressionAnimations(dom.tournamentBracketMount, prevSnap, t);
   }
@@ -280,6 +469,14 @@ function renderTournamentSection(state) {
 function handleOpenOrCreateTournament({ forceShuffle = false } = {}) {
   const state = store.getState();
   if (state.isSpinning) return;
+  if (isReadOnly()) {
+    if (state.tournament && !forceShuffle) {
+      switchView('tournament');
+    } else {
+      showToast('閲覧専用モードではトーナメントを作成・再シャッフルできません');
+    }
+    return;
+  }
   if (state.teams.length < 2) {
     showToast('トーナメントを作成するには2チーム以上必要です');
     return;
@@ -316,6 +513,9 @@ function setStageTarget(step, team) {
 }
 
 function buildTeamObsUrl(team) {
+  if (sessionSync.sessionId) {
+    return `team.html?team=${encodeURIComponent(team.letter)}&session=${encodeURIComponent(sessionSync.sessionId)}`;
+  }
   const minimal = {
     name: team.name,
     letter: team.letter,
@@ -330,17 +530,20 @@ function buildTeamObsUrl(team) {
 }
 
 function renderTeamsGrid(state, step) {
+  const readonly = isReadOnly();
   const html = state.teams.map((team, t) => {
     const isTarget = step && step.teamIndex === t;
     const filled = team.slots.filter(s => s.player).length;
     const isComplete = filled === team.slots.length;
     const statusText = isComplete ? 'FORMED' : isTarget ? `TARGET · ${filled}/${team.slots.length}` : `${filled}/${team.slots.length}`;
-    const obsHref = `team.html?team=${encodeURIComponent(team.letter)}`;
+    const obsHref = sessionSync.sessionId
+      ? `team.html?team=${encodeURIComponent(team.letter)}&session=${encodeURIComponent(sessionSync.sessionId)}`
+      : `team.html?team=${encodeURIComponent(team.letter)}`;
 
     const slots = team.slots.map((slot, s) => {
       const isActive = isTarget && step.slotIndex === s && !slot.player;
       const justIn = lastConfirmed && lastConfirmed.teamIndex === t && lastConfirmed.slotIndex === s;
-      const canDrag = Boolean(slot.player) && !state.isSpinning;
+      const canDrag = Boolean(slot.player) && !state.isSpinning && !readonly;
       const cls = [
         'slot-item',
         slot.player ? 'is-filled' : '',
@@ -349,11 +552,15 @@ function renderTeamsGrid(state, step) {
         justIn ? 'is-just-confirmed' : '',
       ].filter(Boolean).join(' ');
       const body = slot.player
-        ? `<span class="slot-player-name" title="${escapeHtml(slot.player.name)}（ドラッグで他の枠と入れ替え可）"><span class="slot-drag-handle" aria-hidden="true">⠿</span>${escapeHtml(slot.player.name)}</span>
+        ? `<span class="slot-player-name" title="${escapeHtml(slot.player.name)}${canDrag ? '（ドラッグで他の枠と入れ替え可）' : ''}">${canDrag ? '<span class="slot-drag-handle" aria-hidden="true">⠿</span>' : ''}${escapeHtml(slot.player.name)}</span>
            ${slot.player.fighter ? `<span class="slot-fighter-name" title="${escapeHtml(slot.player.fighter)}">${escapeHtml(slot.player.fighter)}</span>` : '<span></span>'}`
         : `<span class="slot-waiting-text">${isActive ? '▶ NEXT DRAW' : 'VACANT'}</span>`;
       return `<li class="${cls}" data-team-index="${t}" data-slot-index="${s}" ${canDrag ? 'draggable="true"' : ''}><span class="slot-label">${slot.label}</span>${body}</li>`;
     }).join('');
+
+    const renameBtnHtml = readonly
+      ? ''
+      : `<button type="button" class="team-rename-btn" data-rename-team="${t}" title="チーム名を変更" aria-label="${escapeHtml(team.name)}のチーム名を変更">✎</button>`;
 
     return `
       <article class="team-card panel ${isTarget ? 'is-current-target' : ''} ${isComplete ? 'is-complete' : ''}"
@@ -364,7 +571,7 @@ function renderTeamsGrid(state, step) {
           <div class="team-emblem-mini">${escapeHtml(team.letter)}</div>
           <div class="team-title-wrap">
             <div class="team-title" title="${escapeHtml(team.name)}">${escapeHtml(team.name)}</div>
-            <button type="button" class="team-rename-btn" data-rename-team="${t}" title="チーム名を変更" aria-label="${escapeHtml(team.name)}のチーム名を変更">✎</button>
+            ${renameBtnHtml}
           </div>
           <div class="team-status-tag">${statusText}</div>
           ${isComplete ? '<span class="team-zoom-hint" aria-hidden="true">⤢ 拡大</span>' : ''}
@@ -381,6 +588,7 @@ function renderTeamsGrid(state, step) {
    ========================================================================== */
 
 async function handleDrawNext() {
+  if (isReadOnly()) return;
   // 部隊結成演出が表示中の場合、演出を閉じる
   if (animation.skipFormation()) {
     return;
@@ -442,6 +650,7 @@ async function handleDrawNext() {
 }
 
 function handleUndo() {
+  if (isReadOnly()) return;
   if (store.getState().isSpinning) return;
   animation.stopFinale();
   lastConfirmed = null;
@@ -470,6 +679,7 @@ function handleToggleFighter() {
    ========================================================================== */
 
 function openParticipantsModal() {
+  if (isReadOnly()) return;
   lastFocusedBeforeModal = document.activeElement;
   const state = store.getState();
   editingPlayers = state.players.map(p => ({ ...p }));
@@ -642,6 +852,7 @@ function setTeamCount(value) {
 }
 
 function handleApply() {
+  if (isReadOnly()) return;
   const teamCount = getTeamCountInput();
   const result = validateTeamConfig(editingPlayers.length, teamCount);
   if (!result.isValid) {
@@ -673,25 +884,403 @@ function handleApply() {
 }
 
 /* ==========================================================================
-   初期化
+   対戦台設定モーダル & 対戦台操作
    ========================================================================== */
 
-function initApp() {
-  animation.initCanvas(dom.confettiCanvas);
+function openStationsModal() {
+  if (isReadOnly()) return;
+  if (!dom.modalStations) return;
+  lastFocusedBeforeModal = document.activeElement;
+  const state = store.getState();
+  const currentStations = state.settings?.stations || [];
+  editingStations = currentStations.map(st => ({ ...st }));
+  if (dom.inputStationCount) {
+    dom.inputStationCount.value = Math.max(1, Math.min(32, editingStations.length || 4));
+  }
+  if (dom.inputStationName) dom.inputStationName.value = '';
+  if (dom.inputStationAuto) dom.inputStationAuto.checked = true;
+  if (dom.checkboxAutoAssignStations) {
+    dom.checkboxAutoAssignStations.checked = Boolean(state.settings?.autoAssignStations);
+  }
+  renderStationsEditList();
+  dom.modalStations.classList.add('is-active');
+  dom.modalStations.setAttribute('aria-hidden', 'false');
+  setTimeout(() => dom.inputStationName?.focus(), 50);
+}
 
-  const current = store.getState();
-  if (current.players.length === 0) {
-    const players = SAMPLE_PLAYERS.map(([n, f]) => createPlayer(n, f));
-    initializeDraft(players, recommendedTeamCount(players.length), 'round');
-  } else if (current.teams.length === 0) {
-    // 旧バージョンから移行した直後など
-    const teamCount = current.settings.teamCount || recommendedTeamCount(current.players.length);
-    if (!initializeDraft(current.players, teamCount, current.draftOrderMode)) {
-      initializeDraft(current.players, recommendedTeamCount(current.players.length), current.draftOrderMode);
+function closeStationsModal() {
+  if (!dom.modalStations) return;
+  dom.modalStations.classList.remove('is-active');
+  dom.modalStations.setAttribute('aria-hidden', 'true');
+  if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === 'function') {
+    lastFocusedBeforeModal.focus();
+  }
+}
+
+function renderStationsEditList() {
+  if (!dom.stationEditList) return;
+  if (dom.stationEditCount) dom.stationEditCount.textContent = editingStations.length;
+  if (editingStations.length === 0) {
+    dom.stationEditList.innerHTML = '<li class="player-list-empty">対戦台がありません。上のフォームまたは台数指定から追加してください。</li>';
+    return;
+  }
+  dom.stationEditList.innerHTML = editingStations.map((st, idx) => `
+    <li class="station-edit-row" data-station-index="${idx}">
+      <span class="station-edit-num">${idx + 1}</span>
+      <input type="text" class="form-input station-edit-name" value="${escapeHtml(st.name)}" maxlength="24" aria-label="対戦台 ${idx + 1} の名前">
+      <label class="radio-label station-edit-auto-label" title="空き台自動割当の対象に含める">
+        <input type="checkbox" class="station-edit-auto" ${st.autoAssign !== false ? 'checked' : ''}>
+        <span>自動</span>
+      </label>
+      <button type="button" class="btn btn-danger btn-icon station-edit-delete" data-delete-station="${idx}" aria-label="${escapeHtml(st.name)}を削除">削除</button>
+    </li>`).join('');
+}
+
+function createUniqueStationId(basePrefix = 'st') {
+  const existing = new Set(editingStations.map(st => st.id));
+  let seq = editingStations.length + 1;
+  while (existing.has(`${basePrefix}-${seq}`)) seq++;
+  return `${basePrefix}-${seq}`;
+}
+
+function handleGenerateStationsByCount() {
+  const raw = parseInt(dom.inputStationCount?.value, 10) || 4;
+  const count = Math.max(1, Math.min(32, raw));
+  if (dom.inputStationCount) dom.inputStationCount.value = count;
+  editingStations = createDefaultStations(count);
+  renderStationsEditList();
+  showToast(`1番台〜${count}番台を生成しました（「設定を保存」で確定）`);
+}
+
+function handleAddStreamStation() {
+  const hasBaseName = editingStations.some(st => st.name === '配信台');
+  let name = '配信台';
+  if (hasBaseName) {
+    let idx = 2;
+    while (editingStations.some(st => st.name === `配信台${idx}`)) idx++;
+    name = `配信台${idx}`;
+  }
+  editingStations.push({
+    id: createUniqueStationId('stream'),
+    name,
+    autoAssign: false,
+  });
+  renderStationsEditList();
+  if (dom.stationEditList) {
+    dom.stationEditList.scrollTop = dom.stationEditList.scrollHeight;
+  }
+}
+
+function handleStationAddSubmit(e) {
+  e.preventDefault();
+  const name = dom.inputStationName?.value.trim() || '';
+  if (!name) {
+    dom.inputStationName?.focus();
+    return;
+  }
+  if (editingStations.some(st => st.name === name)) {
+    showToast(`「${name}」はすでに登録されています`);
+    dom.inputStationName?.select();
+    return;
+  }
+  editingStations.push({
+    id: createUniqueStationId('st'),
+    name,
+    autoAssign: dom.inputStationAuto ? dom.inputStationAuto.checked : true,
+  });
+  if (dom.inputStationName) dom.inputStationName.value = '';
+  renderStationsEditList();
+  if (dom.stationEditList) {
+    dom.stationEditList.scrollTop = dom.stationEditList.scrollHeight;
+  }
+  dom.inputStationName?.focus();
+}
+
+function handleSaveStations() {
+  if (isReadOnly()) return;
+  // 未反映のインライン入力があれば確定
+  const nameInputs = dom.stationEditList?.querySelectorAll('.station-edit-row') || [];
+  nameInputs.forEach((row) => {
+    const idx = parseInt(row.dataset.stationIndex, 10);
+    const nameInput = row.querySelector('.station-edit-name');
+    const autoInput = row.querySelector('.station-edit-auto');
+    if (editingStations[idx]) {
+      const trimmed = nameInput?.value.trim();
+      if (trimmed) editingStations[idx].name = trimmed;
+      if (autoInput) editingStations[idx].autoAssign = autoInput.checked;
+    }
+  });
+
+  const autoMode = dom.checkboxAutoAssignStations ? dom.checkboxAutoAssignStations.checked : false;
+  const res = saveStationsConfig(editingStations, { autoAssignStations: autoMode });
+  closeStationsModal();
+  const extra = res.assigned.length > 0 ? `・${res.assigned.length}試合に自動割当しました` : '';
+  showToast(`対戦台設定を保存しました（${res.stations.length}台${extra}）`);
+}
+
+function jumpToMatchCard(matchId) {
+  if (!dom.tournamentBracketMount || !matchId) return;
+  const card = dom.tournamentBracketMount.querySelector(`.b-match[data-match-id="${matchId}"]`);
+  if (!card) return;
+  card.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+  dom.tournamentBracketMount.querySelectorAll('.b-match.is-station-highlight').forEach(el => {
+    el.classList.remove('is-station-highlight');
+  });
+  card.classList.add('is-station-highlight');
+  clearTimeout(stationHighlightTimer);
+  stationHighlightTimer = setTimeout(() => {
+    card.classList.remove('is-station-highlight');
+  }, 1400);
+}
+
+/* ==========================================================================
+   セッション共有UI & モーダル
+   ========================================================================== */
+
+function formatSyncTime(ts) {
+  if (!ts) return '—';
+  try {
+    return new Date(ts).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  } catch {
+    return '—';
+  }
+}
+
+function renderRecentSessionsList() {
+  if (!dom.recentSessionsList) return;
+  const list = getRecentSessions();
+  if (list.length === 0) {
+    dom.recentSessionsList.innerHTML = '<li class="recent-session-empty">保存された履歴はまだありません。</li>';
+    return;
+  }
+  dom.recentSessionsList.innerHTML = list.map((item) => `
+    <li class="recent-session-item" data-session-id="${escapeHtml(item.sessionId)}">
+      <div class="recent-session-info">
+        <div class="recent-session-title" title="${escapeHtml(item.title || item.sessionId)}">${escapeHtml(item.title || item.sessionId)}</div>
+        <div class="recent-session-meta">
+          <span>ID: ${escapeHtml(item.sessionId)}</span>
+          <span>${item.hasEditKey ? '🔑 運営キーあり' : '👁 閲覧のみ'}</span>
+          <span>${formatSyncTime(item.updatedAt)}</span>
+        </div>
+      </div>
+      <div class="recent-session-actions">
+        <button type="button" class="btn btn-secondary btn-sm" data-open-recent="${escapeHtml(item.sessionId)}">開く</button>
+        <button type="button" class="btn btn-danger btn-icon" data-remove-recent="${escapeHtml(item.sessionId)}" aria-label="履歴から削除">×</button>
+      </div>
+    </li>`).join('');
+}
+
+function renderSessionUI(info) {
+  const readonly = info.mode === 'viewer';
+  document.body.classList.toggle('is-readonly', readonly);
+
+  // ヘッダーピル
+  if (dom.btnSessionPill) {
+    dom.btnSessionPill.className = 'session-pill';
+    if (!info.sessionId) {
+      dom.btnSessionPill.classList.add('is-local');
+    } else if (info.status === 'error' || info.status === 'unconfigured') {
+      dom.btnSessionPill.classList.add('is-error');
+    } else if (info.status === 'saving' || info.status === 'connecting') {
+      dom.btnSessionPill.classList.add('is-saving');
+    } else if (info.mode === 'organizer') {
+      dom.btnSessionPill.classList.add('is-organizer');
+    } else {
+      dom.btnSessionPill.classList.add('is-viewer');
+    }
+  }
+  if (dom.sessionPillLabel) {
+    if (!info.sessionId) {
+      dom.sessionPillLabel.textContent = 'ローカル保存';
+    } else if (info.status === 'connecting') {
+      dom.sessionPillLabel.textContent = '接続中...';
+    } else if (info.status === 'saving') {
+      dom.sessionPillLabel.textContent = '同期中...';
+    } else if (info.status === 'error' || info.status === 'unconfigured') {
+      dom.sessionPillLabel.textContent = '接続エラー';
+    } else {
+      dom.sessionPillLabel.textContent = info.title || `SESSION:${info.sessionId}`;
+    }
+  }
+  if (dom.sessionPillRole) {
+    if (!info.sessionId) {
+      dom.sessionPillRole.textContent = 'LOCAL';
+    } else if (info.mode === 'organizer') {
+      dom.sessionPillRole.textContent = 'LIVE 運営';
+    } else {
+      dom.sessionPillRole.textContent = 'LIVE 閲覧';
     }
   }
 
-  store.subscribe(renderUI);
+  // 閲覧専用バナー
+  if (dom.readonlyBanner) {
+    dom.readonlyBanner.classList.toggle('is-hidden', !readonly);
+  }
+  if (dom.readonlyBannerText) {
+    if (info.errorMessage) {
+      dom.readonlyBannerText.textContent = info.errorMessage;
+    } else if (info.title) {
+      dom.readonlyBannerText.textContent = `「${info.title}」を閲覧専用でライブ表示中 — 運営の進行が自動反映されます`;
+    } else {
+      dom.readonlyBannerText.textContent = '閲覧専用モード — 運営の進行がリアルタイムで自動反映されます';
+    }
+  }
+
+  // Firebase 設定ステータス
+  const fb = getFirebaseConfig();
+  if (dom.firebaseConfigStatusText) {
+    if (fb.source === 'file') {
+      dom.firebaseConfigStatusText.textContent = '設定済み (firebase-config.js)';
+      dom.firebaseConfigStatusText.classList.add('is-configured');
+    } else if (fb.source === 'localStorage') {
+      dom.firebaseConfigStatusText.textContent = '一時設定済み (ブラウザ内)';
+      dom.firebaseConfigStatusText.classList.add('is-configured');
+    } else {
+      dom.firebaseConfigStatusText.textContent = '未設定';
+      dom.firebaseConfigStatusText.classList.remove('is-configured');
+    }
+  }
+  if (dom.btnClearFirebaseConfig) {
+    dom.btnClearFirebaseConfig.classList.toggle('is-hidden', fb.source !== 'localStorage');
+  }
+  if (dom.firebaseConfigDetails && fb.source === 'none' && !dom.firebaseConfigDetails.dataset.userToggled) {
+    dom.firebaseConfigDetails.open = true;
+  }
+
+  // セッションモーダル内の切り替え
+  const isOnline = Boolean(info.sessionId);
+  if (dom.sessionViewLocal) dom.sessionViewLocal.classList.toggle('is-hidden', isOnline);
+  if (dom.sessionViewActive) dom.sessionViewActive.classList.toggle('is-hidden', !isOnline);
+
+  if (!isOnline) {
+    renderRecentSessionsList();
+    return;
+  }
+
+  if (dom.sessionActiveId) dom.sessionActiveId.textContent = info.sessionId;
+  if (dom.sessionActiveRoleBadge) {
+    dom.sessionActiveRoleBadge.textContent = info.mode === 'organizer' ? '運営（編集可能）' : '閲覧専用';
+    dom.sessionActiveRoleBadge.classList.toggle('is-viewer', info.mode !== 'organizer');
+  }
+  if (dom.sessionActiveSyncMeta) {
+    const map = {
+      connecting: '接続中...',
+      saving: 'クラウド保存中...',
+      synced: `最終同期: ${formatSyncTime(info.lastSyncedAt)}`,
+      error: '同期エラー',
+      unconfigured: 'Firebase 未設定',
+    };
+    dom.sessionActiveSyncMeta.textContent = map[info.status] || '';
+  }
+  if (dom.sessionActiveError) {
+    dom.sessionActiveError.textContent = info.errorMessage || '';
+    dom.sessionActiveError.classList.toggle('is-hidden', !info.errorMessage);
+  }
+
+  if (dom.sessionTitleBox) {
+    dom.sessionTitleBox.classList.toggle('is-hidden', info.mode !== 'organizer');
+  }
+  if (dom.inputActiveSessionTitle && document.activeElement !== dom.inputActiveSessionTitle) {
+    dom.inputActiveSessionTitle.value = info.title || '';
+  }
+
+  const urls = buildSessionUrls(window.location.href, info.sessionId, info.editKey);
+  if (dom.inputViewUrl) dom.inputViewUrl.value = urls.viewUrl;
+
+  if (dom.sessionOrganizerBox) {
+    dom.sessionOrganizerBox.classList.toggle('is-hidden', info.mode !== 'organizer');
+  }
+  if (dom.sessionViewerUnlockBox) {
+    dom.sessionViewerUnlockBox.classList.toggle('is-hidden', info.mode === 'organizer');
+  }
+  if (info.mode === 'organizer') {
+    if (dom.inputEditUrl) {
+      dom.inputEditUrl.value = urls.editUrl || '';
+      dom.inputEditUrl.type = editKeyVisible ? 'text' : 'password';
+    }
+    if (dom.inputEditKeyDisplay) {
+      dom.inputEditKeyDisplay.value = info.editKey || '';
+      dom.inputEditKeyDisplay.type = editKeyVisible ? 'text' : 'password';
+    }
+    if (dom.btnToggleEditKeyVis) {
+      dom.btnToggleEditKeyVis.textContent = editKeyVisible ? '🙈 隠す' : '👁 表示';
+    }
+  }
+}
+
+function openSessionModal({ focusUnlock = false } = {}) {
+  if (!dom.modalSession) return;
+  lastFocusedBeforeModal = document.activeElement;
+  editKeyVisible = false;
+  renderSessionUI(sessionSync.getInfo());
+  dom.modalSession.classList.add('is-active');
+  dom.modalSession.setAttribute('aria-hidden', 'false');
+  setTimeout(() => {
+    if (focusUnlock && dom.inputUnlockEditKey && !dom.sessionViewerUnlockBox?.classList.contains('is-hidden')) {
+      dom.inputUnlockEditKey.focus();
+    } else {
+      const info = sessionSync.getInfo();
+      if (info.sessionId) {
+        dom.btnCopyViewUrl?.focus();
+      } else {
+        dom.inputSessionTitle?.focus();
+      }
+    }
+  }, 50);
+}
+
+function closeSessionModal() {
+  if (!dom.modalSession) return;
+  dom.modalSession.classList.remove('is-active');
+  dom.modalSession.setAttribute('aria-hidden', 'true');
+  if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === 'function') {
+    lastFocusedBeforeModal.focus();
+  }
+}
+
+/* ==========================================================================
+   初期化
+   ========================================================================== */
+
+async function initApp() {
+  animation.initCanvas(dom.confettiCanvas);
+
+  const urlSessionId = new URLSearchParams(window.location.search).get('session')?.trim() || '';
+
+  const ensureLocalInitialized = () => {
+    const current = store.getState();
+    if (current.players.length === 0) {
+      const players = SAMPLE_PLAYERS.map(([n, f]) => createPlayer(n, f));
+      initializeDraft(players, recommendedTeamCount(players.length), 'round');
+    } else if (current.teams.length === 0) {
+      // 旧バージョンから移行した直後など
+      const teamCount = current.settings.teamCount || recommendedTeamCount(current.players.length);
+      if (!initializeDraft(current.players, teamCount, current.draftOrderMode)) {
+        initializeDraft(current.players, recommendedTeamCount(current.players.length), current.draftOrderMode);
+      }
+    }
+    const restored = store.getState();
+    if (restored.activeView === 'tournament' && restored.tournament) {
+      switchView('tournament', { persist: false });
+    } else {
+      switchView('draft', { persist: false });
+    }
+  };
+
+  if (!urlSessionId) {
+    ensureLocalInitialized();
+  }
+
+  store.subscribe((state, meta) => {
+    renderUI(state);
+    if (meta?.source === 'local') {
+      sessionSync.schedulePush(state);
+    }
+  });
+  sessionSync.subscribeStatus((info) => {
+    renderSessionUI(info);
+    renderUI(store.getState());
+  });
   renderUI(store.getState());
 
   window.addEventListener('resize', () => {
@@ -703,6 +1292,7 @@ function initApp() {
 
   // 操作バー
   dom.btnDrawNext.addEventListener('click', () => {
+    if (isReadOnly()) return;
     sound.init();
     if (activeView === 'tournament') switchView('draft');
     handleDrawNext();
@@ -710,6 +1300,7 @@ function initApp() {
   // 抽選中にステージをクリックするとスキップ（時短）
   dom.stageCard.addEventListener('click', (e) => {
     if (e.target.closest('#stage-tournament-cta')) return;
+    if (isReadOnly()) return;
     animation.skipRoulette();
   });
   dom.btnUndo.addEventListener('click', handleUndo);
@@ -724,7 +1315,7 @@ function initApp() {
   if (dom.tabViewTournament) {
     dom.tabViewTournament.addEventListener('click', () => {
       const state = store.getState();
-      if (!state.tournament && state.teams.length >= 2) {
+      if (!state.tournament && state.teams.length >= 2 && !isReadOnly()) {
         handleOpenOrCreateTournament({ forceShuffle: true });
       } else {
         switchView('tournament');
@@ -748,6 +1339,7 @@ function initApp() {
   }
   if (dom.btnShuffleTournament) {
     dom.btnShuffleTournament.addEventListener('click', () => {
+      if (isReadOnly()) return;
       const state = store.getState();
       if (!state.teams || state.teams.length < 2) return;
       const hasProgress = state.tournament && Object.values(state.tournament.matches || {}).some(
@@ -761,6 +1353,7 @@ function initApp() {
   }
   if (dom.btnResetTournamentScores) {
     dom.btnResetTournamentScores.addEventListener('click', () => {
+      if (isReadOnly()) return;
       const state = store.getState();
       if (!state.tournament) return;
       if (!confirm('現在のトーナメント配置のまま、すべての勝敗とスコアを初期状態に戻しますか？')) return;
@@ -772,9 +1365,199 @@ function initApp() {
     dom.btnBackToDraft.addEventListener('click', () => switchView('draft'));
   }
 
-  // トーナメント表内のクリック操作（勝者選択・スコア増減・勝敗取消）
+  // 対戦台管理バー
+  if (dom.btnToggleAutoStation) {
+    dom.btnToggleAutoStation.addEventListener('click', () => {
+      if (isReadOnly()) return;
+      sound.init();
+      const res = toggleAutoAssignStations();
+      sound.playDecodeBlip();
+      if (res.enabled) {
+        const extra = res.assigned.length > 0
+          ? `（${res.assigned.length}試合へ空き台を割り当てました）`
+          : '';
+        showToast(`空き台の自動割当を ON にしました${extra}`);
+      } else {
+        showToast('空き台の自動割当を OFF にしました');
+      }
+    });
+  }
+  if (dom.btnAutoAssignStations) {
+    dom.btnAutoAssignStations.addEventListener('click', () => {
+      if (isReadOnly()) return;
+      sound.init();
+      const state = store.getState();
+      const { assigned } = autoAssignAllStations();
+      if (assigned.length > 0) {
+        sound.playLockOn();
+        const summary = assigned.map(a => `${a.matchCode}→${a.stationName}`).join(' / ');
+        showToast(`⚡ ${assigned.length}試合に空き台を割り当てました（${summary}）`, 3200);
+      } else {
+        const { autoFreeStations } = getStationOccupancy(state.tournament, state.settings?.stations || []);
+        const waiting = getUnassignedReadyMatches(state.tournament);
+        if (autoFreeStations.length === 0) {
+          showToast('自動割当できる空き台がありません');
+        } else if (waiting.length === 0) {
+          showToast('割り当て待ちの試合がありません');
+        }
+      }
+    });
+  }
+  if (dom.btnClearAllStations) {
+    dom.btnClearAllStations.addEventListener('click', () => {
+      if (isReadOnly()) return;
+      const cleared = clearAllMatchStations();
+      if (cleared > 0) {
+        sound.init();
+        sound.playDecodeBlip();
+        showToast(`${cleared}試合の対戦台割り当てを解除しました`);
+      }
+    });
+  }
+  if (dom.btnOpenStations) {
+    dom.btnOpenStations.addEventListener('click', openStationsModal);
+  }
+
+  // 対戦台チップのクリック操作（解除・ジャンプ・空き台割当）
+  if (dom.stationChips) {
+    dom.stationChips.addEventListener('click', (e) => {
+      const releaseBtn = e.target.closest('.station-chip-release');
+      if (releaseBtn) {
+        e.stopPropagation();
+        if (isReadOnly()) return;
+        const matchId = releaseBtn.dataset.releaseMatch;
+        const res = setMatchStation(matchId, null);
+        if (res) {
+          sound.init();
+          sound.playDecodeBlip();
+          showToast(`${res.match.code} の対戦台割り当てを解除しました`);
+        }
+        return;
+      }
+
+      const occupiedChip = e.target.closest('.station-chip.is-occupied[data-jump-match]');
+      if (occupiedChip) {
+        jumpToMatchCard(occupiedChip.dataset.jumpMatch);
+        return;
+      }
+
+      const freeChip = e.target.closest('.station-chip.is-free[data-station-id]');
+      if (freeChip) {
+        if (isReadOnly()) return;
+        const res = assignNextMatchToStation(freeChip.dataset.stationId);
+        if (res.ok) {
+          sound.init();
+          sound.playLockOn();
+          showToast(`⚡ ${res.match.code} に「${res.station.name}」を割り当てました`);
+        } else if (res.reason === 'no_waiting_match') {
+          showToast('現在割り当て待ちの試合がありません');
+        }
+      }
+    });
+    dom.stationChips.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.code !== 'Space') return;
+      if (e.target.closest('.station-chip-release')) return;
+      const occupiedChip = e.target.closest('.station-chip.is-occupied[data-jump-match]');
+      if (occupiedChip) {
+        e.preventDefault();
+        jumpToMatchCard(occupiedChip.dataset.jumpMatch);
+      }
+    });
+  }
+
+  // 対戦台設定モーダル
+  if (dom.btnCloseStations) dom.btnCloseStations.addEventListener('click', closeStationsModal);
+  if (dom.btnCancelStations) dom.btnCancelStations.addEventListener('click', closeStationsModal);
+  if (dom.btnStationCountMinus) {
+    dom.btnStationCountMinus.addEventListener('click', () => {
+      const v = Math.max(1, (parseInt(dom.inputStationCount?.value, 10) || 4) - 1);
+      if (dom.inputStationCount) dom.inputStationCount.value = v;
+    });
+  }
+  if (dom.btnStationCountPlus) {
+    dom.btnStationCountPlus.addEventListener('click', () => {
+      const v = Math.min(32, (parseInt(dom.inputStationCount?.value, 10) || 4) + 1);
+      if (dom.inputStationCount) dom.inputStationCount.value = v;
+    });
+  }
+  if (dom.btnGenerateStations) dom.btnGenerateStations.addEventListener('click', handleGenerateStationsByCount);
+  if (dom.btnAddStreamStation) dom.btnAddStreamStation.addEventListener('click', handleAddStreamStation);
+  if (dom.stationAddForm) dom.stationAddForm.addEventListener('submit', handleStationAddSubmit);
+  if (dom.stationEditList) {
+    dom.stationEditList.addEventListener('input', (e) => {
+      const row = e.target.closest('.station-edit-row');
+      if (!row) return;
+      const idx = parseInt(row.dataset.stationIndex, 10);
+      if (!editingStations[idx]) return;
+      if (e.target.classList.contains('station-edit-name')) {
+        editingStations[idx].name = e.target.value;
+      }
+    });
+    dom.stationEditList.addEventListener('change', (e) => {
+      const row = e.target.closest('.station-edit-row');
+      if (!row) return;
+      const idx = parseInt(row.dataset.stationIndex, 10);
+      if (!editingStations[idx]) return;
+      if (e.target.classList.contains('station-edit-auto')) {
+        editingStations[idx].autoAssign = e.target.checked;
+      }
+    });
+    dom.stationEditList.addEventListener('click', (e) => {
+      const delBtn = e.target.closest('[data-delete-station]');
+      if (!delBtn) return;
+      const idx = parseInt(delBtn.dataset.deleteStation, 10);
+      if (!Number.isNaN(idx) && editingStations[idx]) {
+        editingStations.splice(idx, 1);
+        renderStationsEditList();
+      }
+    });
+  }
+  if (dom.btnSaveStations) dom.btnSaveStations.addEventListener('click', handleSaveStations);
+
+  // トーナメント表内のクリック操作（勝者選択・スコア増減・勝敗取消・対戦台割当）
   if (dom.tournamentBracketMount) {
+    dom.tournamentBracketMount.addEventListener('change', (e) => {
+      if (isReadOnly()) return;
+      const selectEl = e.target.closest('.b-station-select[data-station-match]');
+      if (!selectEl) return;
+      const matchId = selectEl.dataset.stationMatch;
+      const stationId = selectEl.value || null;
+      const res = setMatchStation(matchId, stationId);
+      if (!res) return;
+      sound.init();
+      sound.playDecodeBlip();
+      if (!res.station) {
+        showToast(`${res.match.code} の対戦台を解除しました`);
+      } else if (res.movedFromMatch) {
+        showToast(`${res.match.code} に「${res.station.name}」を設定しました（${res.movedFromMatch.code} から移動）`);
+      } else {
+        const verb = res.match.status === 'pending' ? 'を事前予約' : 'を設定';
+        showToast(`${res.match.code} に「${res.station.name}」${verb}しました`);
+      }
+    });
+
     dom.tournamentBracketMount.addEventListener('click', (e) => {
+      if (isReadOnly()) return;
+      // マッチカード上の「⚡ 空き台自動設定」ボタン
+      const autoBtn = e.target.closest('.b-station-auto-btn[data-auto-station-match]');
+      if (autoBtn) {
+        e.stopPropagation();
+        const matchId = autoBtn.dataset.autoStationMatch;
+        const res = autoAssignStationToMatch(matchId);
+        if (res.ok) {
+          sound.init();
+          sound.playLockOn();
+          showToast(`⚡ ${res.match.code} に空き台「${res.station.name}」を設定しました`);
+        } else if (res.reason === 'no_free_station') {
+          showToast('自動割当できる空き台がありません');
+        }
+        return;
+      }
+
+      if (e.target.closest('.b-match-station-ctrl')) {
+        return;
+      }
+
       // スコア増減ボタン
       const scoreBtn = e.target.closest('.b-score-btn');
       if (scoreBtn) {
@@ -842,6 +1625,10 @@ function initApp() {
     // トーナメント表内でのドラッグ＆ドロップによるチーム配置入れ替え
     let draggedBracketSlot = null;
     dom.tournamentBracketMount.addEventListener('dragstart', (e) => {
+      if (isReadOnly()) {
+        e.preventDefault();
+        return;
+      }
       const slotEl = e.target.closest('.b-slot[draggable="true"][data-swap-match]');
       if (!slotEl) {
         e.preventDefault();
@@ -881,7 +1668,7 @@ function initApp() {
       }
     });
     dom.tournamentBracketMount.addEventListener('drop', (e) => {
-      if (!draggedBracketSlot) return;
+      if (!draggedBracketSlot || isReadOnly()) return;
       const targetEl = e.target.closest('.b-slot.is-drop-target[data-swap-match]');
       dom.tournamentBracketMount.querySelectorAll('.is-dragging, .is-drag-over').forEach(el => {
         el.classList.remove('is-dragging', 'is-drag-over');
@@ -908,6 +1695,7 @@ function initApp() {
 
   // チームカード上でのインラインチーム名編集
   const startCardTeamRename = (teamIdx, cardEl) => {
+    if (isReadOnly()) return;
     const state = store.getState();
     const team = state.teams[teamIdx];
     if (!team || !cardEl) return;
@@ -971,7 +1759,7 @@ function initApp() {
     animation.showFormation(team, dom.formationOverlay, {
       buttonLabel: '閉じる',
       obsUrl: buildTeamObsUrl(team),
-      onRename: (newName) => {
+      onRename: isReadOnly() ? null : (newName) => {
         const updated = renameTeam(idx, newName);
         if (updated) {
           showToast(`チーム名を「${updated}」に変更しました`);
@@ -1010,7 +1798,7 @@ function initApp() {
   let draggedTeamSlot = null;
   dom.teamsGrid.addEventListener('dragstart', (e) => {
     const slotEl = e.target.closest('.slot-item[draggable="true"]');
-    if (!slotEl || store.getState().isSpinning) {
+    if (!slotEl || store.getState().isSpinning || isReadOnly()) {
       e.preventDefault();
       return;
     }
@@ -1048,7 +1836,7 @@ function initApp() {
     }
   });
   dom.teamsGrid.addEventListener('drop', (e) => {
-    if (!draggedTeamSlot) return;
+    if (!draggedTeamSlot || isReadOnly()) return;
     const targetSlot = e.target.closest('.slot-item[data-team-index][data-slot-index]');
     dom.teamsGrid.querySelectorAll('.is-dragging, .is-drag-over').forEach(el => {
       el.classList.remove('is-dragging', 'is-drag-over');
@@ -1075,6 +1863,98 @@ function initApp() {
   // 参加者モーダル
   dom.btnCloseParticipants.addEventListener('click', closeParticipantsModal);
   dom.btnCancelParticipants.addEventListener('click', closeParticipantsModal);
+
+  // 参加者用 閲覧URL共有モーダル
+  let shareGenerationSeq = 0;
+  const refreshShareModalUrl = async () => {
+    if (!dom.inputShareUrl) return;
+    const seq = ++shareGenerationSeq;
+    const state = store.getState();
+    const selectedTab = document.querySelector('input[name="share-initial-tab"]:checked')?.value || 'teams';
+    const url = await buildViewerUrl(state, { tab: selectedTab });
+    if (seq !== shareGenerationSeq) return;
+    dom.inputShareUrl.value = url;
+    if (dom.linkPreviewViewer) dom.linkPreviewViewer.href = url;
+    if (dom.shareUrlNote) {
+      dom.shareUrlNote.textContent = `URL長: ${url.length.toLocaleString()}文字 ／ ドラフト変更や試合結果を更新した後は、再コピーして共有してください。`;
+    }
+  };
+
+  const openShareModal = async (preferredTab = null) => {
+    const state = store.getState();
+    if (!state.teams || state.teams.length === 0) {
+      showToast('共有できるチームデータがまだありません');
+      return;
+    }
+    lastFocusedBeforeModal = document.activeElement;
+    const hasTournament = Boolean(state.tournament && state.teams.length >= 2);
+    const tournamentRadio = document.querySelector('input[name="share-initial-tab"][value="tournament"]');
+    const teamsRadio = document.querySelector('input[name="share-initial-tab"][value="teams"]');
+    if (tournamentRadio) {
+      tournamentRadio.disabled = !hasTournament;
+    }
+    const targetTab = preferredTab || activeView;
+    if (targetTab === 'tournament' && hasTournament && tournamentRadio) {
+      tournamentRadio.checked = true;
+    } else if (teamsRadio) {
+      teamsRadio.checked = true;
+    }
+    if (dom.inputShareUrl) dom.inputShareUrl.value = '生成中...';
+    dom.modalShareViewer.classList.add('is-active');
+    dom.modalShareViewer.setAttribute('aria-hidden', 'false');
+    await refreshShareModalUrl();
+    setTimeout(() => dom.btnCopyShareUrl?.focus(), 50);
+  };
+
+  const closeShareModal = () => {
+    if (!dom.modalShareViewer) return;
+    dom.modalShareViewer.classList.remove('is-active');
+    dom.modalShareViewer.setAttribute('aria-hidden', 'true');
+    if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === 'function') {
+      lastFocusedBeforeModal.focus();
+    }
+  };
+
+  if (dom.btnShareViewer) {
+    dom.btnShareViewer.addEventListener('click', () => openShareModal());
+  }
+  if (dom.btnShareViewerTournament) {
+    dom.btnShareViewerTournament.addEventListener('click', async () => {
+      const state = store.getState();
+      if (!state.teams || state.teams.length === 0) {
+        showToast('共有できるチームデータがまだありません');
+        return;
+      }
+      const url = await buildViewerUrl(state, { tab: state.tournament ? 'tournament' : 'teams' });
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast('参加者用の閲覧URL（トーナメント表）をコピーしました！', 3200);
+      } catch {
+        await openShareModal('tournament');
+      }
+    });
+  }
+  if (dom.btnCloseShareViewer) dom.btnCloseShareViewer.addEventListener('click', closeShareModal);
+  if (dom.btnCancelShareViewer) dom.btnCancelShareViewer.addEventListener('click', closeShareModal);
+  document.querySelectorAll('input[name="share-initial-tab"]').forEach((radio) => {
+    radio.addEventListener('change', refreshShareModalUrl);
+  });
+  if (dom.inputShareUrl) {
+    dom.inputShareUrl.addEventListener('click', () => dom.inputShareUrl.select());
+  }
+  if (dom.btnCopyShareUrl) {
+    dom.btnCopyShareUrl.addEventListener('click', async () => {
+      const url = dom.inputShareUrl?.value || '';
+      if (!url || url === '生成中...') return;
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast('参加者用の閲覧URLをコピーしました！', 3000);
+      } catch {
+        dom.inputShareUrl.select();
+        prompt('参加者へ配布する閲覧専用URL:', url);
+      }
+    });
+  }
   dom.playerForm.addEventListener('submit', handlePlayerSubmit);
   dom.btnCancelEdit.addEventListener('click', () => { resetPlayerForm(); renderPlayerList(); });
   dom.playerList.addEventListener('click', handlePlayerListClick);
@@ -1101,7 +1981,7 @@ function initApp() {
 
   // リセット
   const openReset = () => {
-    if (store.getState().isSpinning) return;
+    if (isReadOnly() || store.getState().isSpinning) return;
     lastFocusedBeforeModal = document.activeElement;
     dom.modalReset.classList.add('is-active');
     dom.modalReset.setAttribute('aria-hidden', 'false');
@@ -1118,6 +1998,7 @@ function initApp() {
   dom.btnCancelReset.addEventListener('click', closeReset);
   dom.btnCloseReset.addEventListener('click', closeReset);
   dom.btnConfirmReset.addEventListener('click', () => {
+    if (isReadOnly()) return;
     animation.stopFinale();
     lastConfirmed = null;
     const state = store.getState();
@@ -1128,15 +2009,242 @@ function initApp() {
     showToast('抽選結果をリセットしました');
   });
 
+  // セッション共有・保存モーダル
+  const handleRemoteState = (parsed, { isInitial }) => {
+    if (isInitial || parsed.activeView !== lastRemoteActiveView) {
+      switchView(parsed.activeView, { persist: false });
+    }
+    lastRemoteActiveView = parsed.activeView;
+  };
+  const handlePermissionDenied = () => {
+    showToast('編集キーが無効になったため閲覧専用モードに切り替わりました', 4000);
+  };
+
+  const connectSessionById = async (sessionId, editKey = null) => {
+    lastRemoteActiveView = null;
+    const url = new URL(window.location.href);
+    url.searchParams.set('session', sessionId);
+    if (editKey) {
+      url.searchParams.set('edit', editKey);
+    } else {
+      url.searchParams.delete('edit');
+    }
+    window.history.replaceState(null, '', url.toString());
+    await sessionSync.init({
+      store,
+      onRemoteState: handleRemoteState,
+      onPermissionDenied: handlePermissionDenied,
+    });
+  };
+
+  if (dom.btnSessionPill) dom.btnSessionPill.addEventListener('click', () => openSessionModal());
+  if (dom.btnOpenSession) dom.btnOpenSession.addEventListener('click', () => openSessionModal());
+  if (dom.btnCloseSession) dom.btnCloseSession.addEventListener('click', closeSessionModal);
+  if (dom.btnFooterCloseSession) dom.btnFooterCloseSession.addEventListener('click', closeSessionModal);
+
+  if (dom.btnBannerCopyUrl) {
+    dom.btnBannerCopyUrl.addEventListener('click', () => {
+      const info = sessionSync.getInfo();
+      if (!info.sessionId) return;
+      const urls = buildSessionUrls(window.location.href, info.sessionId);
+      copyTextToClipboard(urls.viewUrl, '閲覧用URLをコピーしました！');
+    });
+  }
+  if (dom.btnBannerUnlock) {
+    dom.btnBannerUnlock.addEventListener('click', () => openSessionModal({ focusUnlock: true }));
+  }
+
+  if (dom.formCreateSession) {
+    dom.formCreateSession.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (dom.btnCreateSession) dom.btnCreateSession.disabled = true;
+      try {
+        lastRemoteActiveView = null;
+        const current = store.getState();
+        current.activeView = activeView;
+        const res = await sessionSync.createSession({
+          title: dom.inputSessionTitle?.value || '',
+          customEditKey: dom.inputSessionEditKey?.value || '',
+          initialState: current,
+          store,
+        });
+        if (!res.ok) {
+          showToast(res.message || 'セッション作成に失敗しました', 3600);
+          return;
+        }
+        lastRemoteActiveView = current.activeView;
+        if (dom.inputSessionTitle) dom.inputSessionTitle.value = '';
+        if (dom.inputSessionEditKey) dom.inputSessionEditKey.value = '';
+        showToast(`共有セッション「${res.title}」を作成しました！`, 3400);
+      } finally {
+        if (dom.btnCreateSession) dom.btnCreateSession.disabled = false;
+      }
+    });
+  }
+
+  if (dom.formJoinSession) {
+    dom.formJoinSession.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const { sessionId, editKey } = parseSessionInput(dom.inputJoinSession?.value || '');
+      if (!sessionId) {
+        showToast('有効な共有URLまたはセッションIDを入力してください');
+        dom.inputJoinSession?.focus();
+        return;
+      }
+      if (dom.inputJoinSession) dom.inputJoinSession.value = '';
+      await connectSessionById(sessionId, editKey);
+      showToast(`セッション ${sessionId} に接続しました`);
+    });
+  }
+
+  if (dom.recentSessionsList) {
+    dom.recentSessionsList.addEventListener('click', async (e) => {
+      const openBtn = e.target.closest('[data-open-recent]');
+      if (openBtn) {
+        const sid = openBtn.dataset.openRecent;
+        await connectSessionById(sid);
+        showToast(`セッション ${sid} を開きました`);
+        return;
+      }
+      const delBtn = e.target.closest('[data-remove-recent]');
+      if (delBtn) {
+        removeRecentSession(delBtn.dataset.removeRecent);
+        renderRecentSessionsList();
+      }
+    });
+  }
+
+  if (dom.btnSaveSessionTitle) {
+    dom.btnSaveSessionTitle.addEventListener('click', async () => {
+      const ok = await sessionSync.updateTitle(dom.inputActiveSessionTitle?.value || '', store.getState());
+      if (ok) showToast('セッション名を更新しました');
+    });
+  }
+
+  if (dom.inputViewUrl) dom.inputViewUrl.addEventListener('click', () => dom.inputViewUrl.select());
+  if (dom.btnCopyViewUrl) {
+    dom.btnCopyViewUrl.addEventListener('click', () => {
+      copyTextToClipboard(dom.inputViewUrl?.value || '', '閲覧用URLをコピーしました！');
+    });
+  }
+  if (dom.btnCopyObsBracket) {
+    dom.btnCopyObsBracket.addEventListener('click', () => {
+      const info = sessionSync.getInfo();
+      if (!info.sessionId) return;
+      const urls = buildSessionUrls(window.location.href, info.sessionId);
+      copyTextToClipboard(urls.obsBracketUrl, 'OBS用トーナメントURLをコピーしました！');
+    });
+  }
+  if (dom.btnCopyObsTeam) {
+    dom.btnCopyObsTeam.addEventListener('click', () => {
+      const info = sessionSync.getInfo();
+      if (!info.sessionId) return;
+      const urls = buildSessionUrls(window.location.href, info.sessionId);
+      copyTextToClipboard(urls.obsTeamUrl, 'OBS用チームカードURLをコピーしました！');
+    });
+  }
+  if (dom.btnToggleEditKeyVis) {
+    dom.btnToggleEditKeyVis.addEventListener('click', () => {
+      editKeyVisible = !editKeyVisible;
+      renderSessionUI(sessionSync.getInfo());
+    });
+  }
+  if (dom.btnCopyEditUrl) {
+    dom.btnCopyEditUrl.addEventListener('click', () => {
+      const info = sessionSync.getInfo();
+      if (!info.sessionId || !info.editKey) return;
+      const urls = buildSessionUrls(window.location.href, info.sessionId, info.editKey);
+      copyTextToClipboard(urls.editUrl || '', '運営用URLをコピーしました（配信画面への映り込みにご注意ください）');
+    });
+  }
+  if (dom.btnCopyEditKey) {
+    dom.btnCopyEditKey.addEventListener('click', () => {
+      const info = sessionSync.getInfo();
+      if (!info.editKey) return;
+      copyTextToClipboard(info.editKey, '編集キーをコピーしました');
+    });
+  }
+  if (dom.btnForceSync) {
+    dom.btnForceSync.addEventListener('click', async () => {
+      const ok = await sessionSync.pushNow(store.getState());
+      if (ok) showToast('クラウドと同期しました');
+    });
+  }
+  if (dom.btnUnlockEditMode) {
+    dom.btnUnlockEditMode.addEventListener('click', async () => {
+      const key = dom.inputUnlockEditKey?.value || '';
+      dom.btnUnlockEditMode.disabled = true;
+      try {
+        const res = await sessionSync.unlockEditMode(key, store.getState());
+        if (!res.ok) {
+          showToast(res.message || '編集キーが正しくありません', 3400);
+          dom.inputUnlockEditKey?.select();
+          return;
+        }
+        if (dom.inputUnlockEditKey) dom.inputUnlockEditKey.value = '';
+        showToast('運営モード（編集可能）に切り替えました！');
+      } finally {
+        dom.btnUnlockEditMode.disabled = false;
+      }
+    });
+  }
+  if (dom.btnLeaveSession) {
+    dom.btnLeaveSession.addEventListener('click', () => {
+      sessionSync.leaveSession({ store });
+      lastRemoteActiveView = null;
+      ensureLocalInitialized();
+      showToast('ローカル保存モードに戻りました');
+    });
+  }
+  if (dom.firebaseConfigDetails) {
+    dom.firebaseConfigDetails.addEventListener('toggle', () => {
+      dom.firebaseConfigDetails.dataset.userToggled = '1';
+    });
+  }
+  if (dom.btnSaveFirebaseConfig) {
+    dom.btnSaveFirebaseConfig.addEventListener('click', async () => {
+      const parsed = parseFirebaseConfigInput(dom.textareaFirebaseConfig?.value || '');
+      if (!parsed) {
+        showToast('有効な Firebase 設定（databaseURL を含むオブジェクトまたは URL）を入力してください', 3600);
+        return;
+      }
+      saveLocalFirebaseConfig(parsed);
+      if (dom.textareaFirebaseConfig) dom.textareaFirebaseConfig.value = '';
+      renderSessionUI(sessionSync.getInfo());
+      showToast('Firebase 接続設定をこのブラウザに一時保存しました');
+      if (sessionSync.isOnlineSession()) {
+        await sessionSync.init({
+          store,
+          onRemoteState: handleRemoteState,
+          onPermissionDenied: handlePermissionDenied,
+        });
+      }
+    });
+  }
+  if (dom.btnClearFirebaseConfig) {
+    dom.btnClearFirebaseConfig.addEventListener('click', () => {
+      clearLocalFirebaseConfig();
+      renderSessionUI(sessionSync.getInfo());
+      showToast('一時保存された Firebase 設定を削除しました');
+    });
+  }
+
   // キーボード
   window.addEventListener('keydown', (e) => {
     if (isModalOpen()) {
       if (e.key === 'Escape') {
         if (dom.modalParticipants.classList.contains('is-active')) closeParticipantsModal();
+        if (dom.modalStations?.classList.contains('is-active')) closeStationsModal();
+        if (dom.modalShareViewer && dom.modalShareViewer.classList.contains('is-active')) closeShareModal();
+        if (dom.modalSession && dom.modalSession.classList.contains('is-active')) closeSessionModal();
         if (dom.modalReset.classList.contains('is-active')) closeReset();
         return;
       }
       trapModalFocus(e);
+      return;
+    }
+    // 入力要素・セレクト操作中はグローバルショートカットを無効化
+    if (e.target && typeof e.target.matches === 'function' && e.target.matches('input, textarea, select')) {
       return;
     }
     // 部隊結成演出中なら Space / Enter / Escape で閉じる
@@ -1148,6 +2256,7 @@ function initApp() {
     }
 
     if (e.code === 'Space' || e.code === 'Enter') {
+      if (isReadOnly()) return;
       // トーナメント画面表示中はSpaceでの誤抽選を防ぐ
       if (activeView === 'tournament') return;
       // ボタン等にフォーカスがある状態でEnter/Spaceを押した時の二重発火を防止
@@ -1158,12 +2267,24 @@ function initApp() {
       sound.init();
       handleDrawNext();
     } else if (e.key === 'z' || e.key === 'Z') {
+      if (isReadOnly()) return;
       e.preventDefault();
       handleUndo();
     } else if (e.key === 'h' || e.key === 'H') {
       dom.controlBar.classList.toggle('is-hidden');
     }
   });
+
+  // URL に ?session= が含まれていればクラウドセッションを初期化接続
+  if (urlSessionId) {
+    await sessionSync.init({
+      store,
+      onRemoteState: handleRemoteState,
+      onPermissionDenied: handlePermissionDenied,
+    });
+  } else {
+    renderSessionUI(sessionSync.getInfo());
+  }
 }
 
 document.addEventListener('DOMContentLoaded', initApp);

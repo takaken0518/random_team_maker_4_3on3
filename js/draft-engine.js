@@ -91,6 +91,7 @@ export function initializeDraft(players, teamCount, mode = 'round') {
     currentStepIndex: 0,
     undrawnPlayerIds: players.map(p => p.id),
     isSpinning: false,
+    activeView: 'draft',
     history: [],
     tournament: null,
     settings: { ...state.settings, teamCount },

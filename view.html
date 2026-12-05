@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <title>参加者用閲覧ページ | スマブラ3on3 UNIT DRAFT</title>
+  <meta name="description" content="スマブラ3on3 チーム分け・トーナメント表の参加者向け閲覧専用ページ">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Rajdhani:wght@500;600;700&family=Noto+Sans+JP:wght@500;700;900&display=swap"
+    rel="stylesheet">
+  <link rel="stylesheet" href="index.css">
+</head>
+
+<body class="bg-dark viewer-page">
+
+  <div class="bg-hex" aria-hidden="true"></div>
+  <div class="bg-scan" aria-hidden="true"></div>
+
+  <div id="app-container">
+
+    <!-- 閲覧用ヘッダー -->
+    <header id="viewer-header" class="panel">
+      <div class="title-area">
+        <svg class="logo-hex" viewBox="0 0 48 48" aria-hidden="true">
+          <polygon points="24,2 44,13 44,35 24,46 4,35 4,13" />
+          <polygon points="24,11 36,18 36,30 24,37 12,30 12,18" />
+        </svg>
+        <div class="title-text-group">
+          <div class="title-kicker">SMASH 3ON3 // PARTICIPANT VIEW</div>
+          <div class="viewer-title-row">
+            <h1 class="main-title">UNIT DRAFT</h1>
+            <span class="viewer-badge" id="viewer-mode-badge">VIEW ONLY // 閲覧専用</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="header-stats viewer-header-right">
+        <div class="view-switcher" role="tablist" aria-label="閲覧画面切替">
+          <button type="button" class="view-tab is-active" id="tab-viewer-teams" role="tab" aria-selected="true">
+            👥 チーム一覧
+          </button>
+          <button type="button" class="view-tab" id="tab-viewer-tournament" role="tab" aria-selected="false">
+            🏆 トーナメント表
+          </button>
+        </div>
+        <div class="viewer-stats-group">
+          <div class="stat">
+            <div class="stat-label">TEAMS</div>
+            <div class="stat-value" id="viewer-stat-teams">0</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">PLAYERS</div>
+            <div class="stat-value" id="viewer-stat-players">0</div>
+          </div>
+          <div class="viewer-updated" id="viewer-updated-at"></div>
+        </div>
+      </div>
+    </header>
+
+    <!-- 検索 & 表示切替バー -->
+    <section id="viewer-search-bar" class="panel" aria-label="チーム・プレイヤー検索">
+      <div class="viewer-search-row">
+        <div class="viewer-search-input-wrap">
+          <span class="viewer-search-icon" aria-hidden="true">🔍</span>
+          <input type="search" id="viewer-search-input" class="form-input viewer-search-input"
+            placeholder="プレイヤー名・チーム名・ファイター名で検索..." autocomplete="off"
+            aria-label="プレイヤー名・チーム名・ファイター名で検索">
+          <button type="button" class="btn btn-secondary btn-sm viewer-clear-btn is-hidden" id="btn-viewer-clear-search"
+            aria-label="検索をクリア">✕ クリア</button>
+        </div>
+        <button type="button" class="btn btn-secondary viewer-fighter-toggle" id="btn-viewer-toggle-fighter"
+          aria-pressed="true">
+          <span>🎮 ファイター: <strong id="viewer-fighter-label">表示</strong></span>
+        </button>
+      </div>
+      <div class="viewer-search-results is-hidden" id="viewer-search-results" role="status" aria-live="polite"></div>
+    </section>
+
+    <!-- チーム一覧セクション -->
+    <main id="viewer-teams-section" aria-label="チーム一覧（閲覧専用）">
+      <div id="viewer-teams-grid"></div>
+    </main>
+
+    <!-- トーナメント表セクション -->
+    <section id="viewer-tournament-section" class="is-hidden" aria-label="ダブルイリミネーション・トーナメント表（閲覧専用）">
+      <div class="tournament-toolbar panel viewer-tournament-toolbar">
+        <div class="tournament-toolbar-info">
+          <span class="meta-label">DOUBLE ELIMINATION BRACKET // READ ONLY</span>
+          <div class="tournament-toolbar-title-row">
+            <h2 class="tournament-toolbar-title">TOURNAMENT BRACKET</h2>
+            <span class="tournament-meta-badge" id="viewer-tournament-badge">0 TEAMS</span>
+          </div>
+        </div>
+        <div class="viewer-bracket-filters" id="viewer-bracket-filters" role="group" aria-label="トーナメント表示フィルタ">
+          <button type="button" class="obs-team-tab is-active" data-filter="all">全体 (W+L)</button>
+          <button type="button" class="obs-team-tab" data-filter="winners">Winners &amp; GF</button>
+          <button type="button" class="obs-team-tab" data-filter="losers">Losers</button>
+        </div>
+      </div>
+
+      <div class="viewer-scroll-hint" aria-hidden="true">← 横にスワイプして全体を確認 →</div>
+      <div id="viewer-bracket-mount"></div>
+    </section>
+
+  </div>
+
+  <!-- 読み取り専用のチーム拡大表示オーバーレイ -->
+  <div class="formation-overlay" id="viewer-formation-overlay" role="dialog" aria-modal="true"
+    aria-labelledby="viewer-formation-team-name" aria-hidden="true"></div>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="js/view.js"></script>
+</body>
+
+</html>

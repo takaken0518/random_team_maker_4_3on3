@@ -9,9 +9,14 @@
  */
 
 import { store } from './state.js';
+import { sessionSync } from './session-sync.js';
 import { createPlayer, SAMPLE_PLAYERS, recommendedTeamCount } from './participants.js';
 import { initializeDraft } from './draft-engine.js';
-import { generateAndSaveTournament, updateMatchResult, swapTournamentSlots } from './tournament-engine.js';
+import {
+  generateAndSaveTournament, updateMatchResult, swapTournamentSlots,
+  autoAssignAllStations, autoAssignStationToMatch, setMatchStation,
+  getStationOccupancy, getUnassignedReadyMatches,
+} from './tournament-engine.js';
 import {
   renderTournamentBracket, encodeTournamentSnapshot, decodeTournamentSnapshot,
   captureBracketAnimationSnapshot, applyBracketProgressionAnimations, renderBracketConnectors,
@@ -24,6 +29,7 @@ const dom = {
   mount: $('obs-bracket-mount'),
   helperBar: $('obs-helper-bar'),
   filterTabs: $('obs-filter-tabs'),
+  btnAutoStations: $('btn-obs-auto-stations'),
   btnShuffle: $('btn-obs-shuffle'),
   btnInteractive: $('btn-obs-interactive'),
   interactiveLabel: $('obs-interactive-label'),
@@ -54,21 +60,39 @@ let lastBracketSnapshot = null;
 
 function resolveTournamentData(state) {
   if (state.tournament && state.teams && state.teams.length >= 2) {
-    return { tournament: state.tournament, teams: state.teams };
+    return {
+      tournament: state.tournament,
+      teams: state.teams,
+      stations: state.settings?.stations || [],
+    };
   }
   if (embeddedSnapshot && embeddedSnapshot.tournament && embeddedSnapshot.teams) {
-    return { tournament: embeddedSnapshot.tournament, teams: embeddedSnapshot.teams };
+    return {
+      tournament: embeddedSnapshot.tournament,
+      teams: embeddedSnapshot.teams,
+      stations: embeddedSnapshot.stations || state.settings?.stations || [],
+    };
   }
-  return { tournament: state.tournament, teams: state.teams || [] };
+  return {
+    tournament: state.tournament,
+    teams: state.teams || [],
+    stations: state.settings?.stations || [],
+  };
 }
 
 function syncUrlParams() {
   const url = new URL(window.location.href);
   url.searchParams.set('filter', filterMode);
   url.searchParams.set('bg', bgMode);
-  const snap = encodeTournamentSnapshot(store.getState());
-  if (snap) {
-    url.searchParams.set('data', snap);
+  if (sessionSync.sessionId) {
+    url.searchParams.set('session', sessionSync.sessionId);
+    url.searchParams.delete('edit');
+    url.searchParams.delete('data');
+  } else {
+    const snap = encodeTournamentSnapshot(store.getState());
+    if (snap) {
+      url.searchParams.set('data', snap);
+    }
   }
   window.history.replaceState(null, '', url.toString());
 }
@@ -78,22 +102,39 @@ function buildObsUrl() {
   url.searchParams.set('filter', filterMode);
   url.searchParams.set('bg', bgMode);
   url.searchParams.set('hud', '0');
-  const snap = encodeTournamentSnapshot(store.getState());
-  if (snap) {
-    url.searchParams.set('data', snap);
+  if (sessionSync.sessionId) {
+    url.searchParams.set('session', sessionSync.sessionId);
+    url.searchParams.delete('edit');
+    url.searchParams.delete('data');
+  } else {
+    const snap = encodeTournamentSnapshot(store.getState());
+    if (snap) {
+      url.searchParams.set('data', snap);
+    }
   }
   return url.toString();
 }
 
 function render() {
   const state = store.getState();
-  const { tournament, teams } = resolveTournamentData(state);
+  const { tournament, teams, stations } = resolveTournamentData(state);
+  const readonly = !sessionSync.canEdit();
+  if (readonly) isInteractive = false;
 
-  document.body.className = `obs-bracket-page bg-${bgMode}`;
+  document.body.className = `obs-bracket-page bg-${bgMode}${readonly ? ' is-readonly' : ''}`;
+
+  if (dom.btnShuffle) dom.btnShuffle.classList.toggle('is-hidden', readonly);
+  if (dom.btnInteractive) dom.btnInteractive.classList.toggle('is-hidden', readonly);
+  if (dom.btnAutoStations) dom.btnAutoStations.classList.toggle('is-hidden', readonly);
 
   const bgNames = { transparent: 'OBS透過', dark: 'ダーク', stage: 'ステージ' };
   if (dom.bgLabel) dom.bgLabel.textContent = bgNames[bgMode] || bgMode;
   if (dom.interactiveLabel) dom.interactiveLabel.textContent = isInteractive ? '有効' : '閲覧のみ';
+  if (dom.btnAutoStations) {
+    const { autoFreeStations } = getStationOccupancy(tournament, stations);
+    const waiting = getUnassignedReadyMatches(tournament);
+    dom.btnAutoStations.disabled = !tournament || autoFreeStations.length === 0 || waiting.length === 0;
+  }
 
   if (dom.filterTabs) {
     dom.filterTabs.querySelectorAll('.obs-team-tab').forEach(btn => {
@@ -105,6 +146,7 @@ function render() {
   dom.mount.innerHTML = renderTournamentBracket(tournament, teams, {
     interactive: isInteractive,
     filter: filterMode,
+    stations,
   });
   if (tournament && prevSnap && prevSnap.createdAt === tournament.createdAt) {
     applyBracketProgressionAnimations(dom.mount, prevSnap, tournament);
@@ -119,13 +161,14 @@ function render() {
   lastBracketSnapshot = captureBracketAnimationSnapshot(tournament);
 }
 
-function init() {
+async function init() {
+  const urlSessionId = params.get('session')?.trim() || '';
   const current = store.getState();
-  if (current.players.length === 0 && !embeddedSnapshot) {
+  if (!urlSessionId && current.players.length === 0 && !embeddedSnapshot) {
     const players = SAMPLE_PLAYERS.map(([n, f]) => createPlayer(n, f));
     initializeDraft(players, recommendedTeamCount(players.length), 'round');
   }
-  if (!store.getState().tournament && !embeddedSnapshot && store.getState().teams.length >= 2) {
+  if (!urlSessionId && !store.getState().tournament && !embeddedSnapshot && store.getState().teams.length >= 2) {
     generateAndSaveTournament({ shuffle: true });
   }
 
@@ -133,10 +176,14 @@ function init() {
     dom.helperBar.classList.add('is-hidden');
   }
 
-  store.subscribe(() => {
+  store.subscribe((state, meta) => {
+    if (meta?.source === 'local') {
+      sessionSync.schedulePush(state);
+    }
     syncUrlParams();
     render();
   });
+  sessionSync.subscribeStatus(() => render());
   render();
 
   window.addEventListener('resize', () => {
@@ -152,7 +199,29 @@ function init() {
     render();
   });
 
+  if (dom.btnAutoStations) {
+    dom.btnAutoStations.addEventListener('click', () => {
+      if (!sessionSync.canEdit()) return;
+      const state = store.getState();
+      const { assigned } = autoAssignAllStations();
+      if (assigned.length > 0) {
+        syncUrlParams();
+        render();
+        showToast(`⚡ ${assigned.length}試合に空き台を割り当てました`);
+      } else {
+        const { autoFreeStations } = getStationOccupancy(state.tournament, state.settings?.stations || []);
+        const waiting = getUnassignedReadyMatches(state.tournament);
+        if (autoFreeStations.length === 0) {
+          showToast('自動割当できる空き台がありません');
+        } else if (waiting.length === 0) {
+          showToast('割り当て待ちの試合がありません');
+        }
+      }
+    });
+  }
+
   dom.btnShuffle.addEventListener('click', () => {
+    if (!sessionSync.canEdit()) return;
     const state = store.getState();
     if (!state.teams || state.teams.length < 2) return;
     const hasProgress = state.tournament && Object.values(state.tournament.matches || {}).some(
@@ -171,6 +240,7 @@ function init() {
   });
 
   dom.btnInteractive.addEventListener('click', () => {
+    if (!sessionSync.canEdit()) return;
     isInteractive = !isInteractive;
     render();
   });
@@ -197,9 +267,45 @@ function init() {
     showToast('ヘルパーバーを隠しました（Hキーで再表示）', 2200);
   });
 
-  // トーナメント表内の勝敗・スコア操作
+  // トーナメント表内の勝敗・スコア・対戦台操作
+  dom.mount.addEventListener('change', (e) => {
+    if (!isInteractive || !sessionSync.canEdit()) return;
+    const selectEl = e.target.closest('.b-station-select[data-station-match]');
+    if (!selectEl) return;
+    const matchId = selectEl.dataset.stationMatch;
+    const stationId = selectEl.value || null;
+    const res = setMatchStation(matchId, stationId);
+    if (!res) return;
+    syncUrlParams();
+    if (!res.station) {
+      showToast(`${res.match.code} の対戦台を解除しました`);
+    } else if (res.movedFromMatch) {
+      showToast(`${res.match.code} に「${res.station.name}」を設定しました（${res.movedFromMatch.code} から移動）`);
+    } else {
+      const verb = res.match.status === 'pending' ? 'を事前予約' : 'を設定';
+      showToast(`${res.match.code} に「${res.station.name}」${verb}しました`);
+    }
+  });
+
   dom.mount.addEventListener('click', (e) => {
-    if (!isInteractive) return;
+    if (!isInteractive || !sessionSync.canEdit()) return;
+
+    const autoBtn = e.target.closest('.b-station-auto-btn[data-auto-station-match]');
+    if (autoBtn) {
+      e.stopPropagation();
+      const res = autoAssignStationToMatch(autoBtn.dataset.autoStationMatch);
+      if (res.ok) {
+        syncUrlParams();
+        showToast(`⚡ ${res.match.code} に空き台「${res.station.name}」を設定しました`);
+      } else if (res.reason === 'no_free_station') {
+        showToast('自動割当できる空き台がありません');
+      }
+      return;
+    }
+
+    if (e.target.closest('.b-match-station-ctrl')) {
+      return;
+    }
 
     const scoreBtn = e.target.closest('.b-score-btn');
     if (scoreBtn) {
@@ -234,7 +340,7 @@ function init() {
   // OBSプレビュー画面上でのドラッグ＆ドロップ入れ替え
   let draggedBracketSlot = null;
   dom.mount.addEventListener('dragstart', (e) => {
-    if (!isInteractive) { e.preventDefault(); return; }
+    if (!isInteractive || !sessionSync.canEdit()) { e.preventDefault(); return; }
     const slotEl = e.target.closest('.b-slot[draggable="true"][data-swap-match]');
     if (!slotEl) { e.preventDefault(); return; }
     draggedBracketSlot = {
@@ -271,7 +377,7 @@ function init() {
     }
   });
   dom.mount.addEventListener('drop', (e) => {
-    if (!draggedBracketSlot || !isInteractive) return;
+    if (!draggedBracketSlot || !isInteractive || !sessionSync.canEdit()) return;
     const targetEl = e.target.closest('.b-slot.is-drop-target[data-swap-match]');
     dom.mount.querySelectorAll('.is-dragging, .is-drag-over').forEach(el => {
       el.classList.remove('is-dragging', 'is-drag-over');
@@ -300,6 +406,10 @@ function init() {
       dom.helperBar.classList.toggle('is-hidden');
     }
   });
+
+  if (urlSessionId) {
+    await sessionSync.init({ store });
+  }
 }
 
 document.addEventListener('DOMContentLoaded', init);

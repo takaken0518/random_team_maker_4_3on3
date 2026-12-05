@@ -1,0 +1,21 @@
+{
+  "rules": {
+    "sessions": {
+      "$sessionId": {
+        "public": {
+          ".read": true,
+          ".write": "newData.child('writeId').isString() && ((!data.exists() && newData.parent().child('secret/key').isString() && newData.parent().child('secret/key').val().length >= 8) || (data.exists() && data.parent().child('secret/key').isString() && newData.child('writeId').val() !== data.child('writeId').val() && newData.parent().child('secret/proof').val() === data.parent().child('secret/key').val() + ':' + newData.child('writeId').val()))"
+        },
+        "secret": {
+          ".read": false,
+          "key": {
+            ".write": "!data.exists() && newData.isString() && newData.val().length >= 8"
+          },
+          "proof": {
+            ".write": "newData.isString() && data.parent().child('key').isString() && newData.val() === data.parent().child('key').val() + ':' + newData.parent().parent().child('public/writeId').val()"
+          }
+        }
+      }
+    }
+  }
+}

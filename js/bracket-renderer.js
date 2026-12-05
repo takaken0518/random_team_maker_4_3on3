@@ -2,6 +2,8 @@
  * bracket-renderer.js - ダブルイリミネーション・トーナメント表のHTML描画とインタラクション補助
  */
 
+import { getStationOccupancy } from './tournament-engine.js';
+
 function escapeHtml(str) {
   return String(str ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -119,10 +121,91 @@ function renderMatchSlot(match, slotKey, teams, interactive, matches) {
     </div>`;
 }
 
+function buildStationContext(tournament, stations = []) {
+  const list = Array.isArray(stations) ? stations : [];
+  const stationById = new Map(list.map(st => [st.id, st]));
+  const { occupiedMap, autoFreeStations } = getStationOccupancy(tournament, list);
+  const occupiedByStation = new Map();
+  const readyCountByStation = new Map();
+
+  for (const [stId, arr] of occupiedMap.entries()) {
+    if (arr.length > 0) occupiedByStation.set(stId, arr[0]);
+    readyCountByStation.set(stId, arr.length);
+  }
+
+  return {
+    stations: list,
+    stationById,
+    occupiedByStation,
+    readyCountByStation,
+    hasAutoFreeStation: autoFreeStations.length > 0,
+  };
+}
+
+/**
+ * マッチカード右上の対戦台コントロール／閲覧バッジを生成
+ */
+function renderMatchStationControl(match, interactive, stationCtx) {
+  if (!stationCtx || (match.status !== 'ready' && match.status !== 'pending')) return '';
+
+  const assignedStation = match.stationId ? (stationCtx.stationById.get(match.stationId) || null) : null;
+
+  if (!interactive) {
+    if (!assignedStation) return '';
+    const isLive = match.status === 'ready';
+    const isConflict = isLive && (stationCtx.readyCountByStation.get(assignedStation.id) || 0) > 1;
+    const cls = [
+      'b-station-badge',
+      isLive ? 'is-live' : 'is-reserved',
+      isConflict ? 'is-conflict' : '',
+    ].filter(Boolean).join(' ');
+    return `
+      <span class="${cls}" title="${isLive ? '進行中の対戦台' : '事前予約された対戦台'}">
+        <span class="b-station-dot" aria-hidden="true"></span>${escapeHtml(assignedStation.name)}
+      </span>`;
+  }
+
+  if (stationCtx.stations.length === 0) return '';
+
+  const isAssignedReady = Boolean(assignedStation) && match.status === 'ready';
+  const isReserved = Boolean(assignedStation) && match.status === 'pending';
+  const isConflict = isAssignedReady && (stationCtx.readyCountByStation.get(assignedStation.id) || 0) > 1;
+
+  const selectCls = [
+    'b-station-select',
+    isAssignedReady ? 'is-assigned' : '',
+    isReserved ? 'is-reserved' : '',
+    isConflict ? 'is-conflict' : '',
+  ].filter(Boolean).join(' ');
+
+  const optionsHtml = [
+    `<option value="">台: 未設定</option>`,
+    ...stationCtx.stations.map(st => {
+      const occupant = stationCtx.occupiedByStation.get(st.id);
+      const occupiedByOther = occupant && occupant.id !== match.id ? occupant : null;
+      const selected = match.stationId === st.id ? ' selected' : '';
+      const suffix = occupiedByOther ? ` (${escapeHtml(occupiedByOther.code)}使用中)` : '';
+      return `<option value="${escapeHtml(st.id)}"${selected}>${escapeHtml(st.name)}${suffix}</option>`;
+    }),
+  ].join('');
+
+  const autoBtn = (match.status === 'ready' && !assignedStation)
+    ? `<button type="button" class="b-station-auto-btn" data-auto-station-match="${match.id}" ${!stationCtx.hasAutoFreeStation ? 'disabled' : ''} title="${stationCtx.hasAutoFreeStation ? '空いている台を自動設定' : '自動割当できる空き台がありません'}" aria-label="${escapeHtml(match.code)}に空き台を自動設定">⚡</button>`
+    : '';
+
+  return `
+    <div class="b-match-station-ctrl" data-stop-win="true">
+      <select class="${selectCls}" data-station-match="${match.id}" aria-label="${escapeHtml(match.code)}の対戦台" title="${isReserved ? '事前予約台を変更' : '対戦台を選択'}">
+        ${optionsHtml}
+      </select>
+      ${autoBtn}
+    </div>`;
+}
+
 /**
  * 1試合のカードを描画
  */
-function renderMatchCard(match, teams, interactive, matches) {
+function renderMatchCard(match, teams, interactive, matches, stationCtx) {
   if (!match) return '';
 
   // 両方 BYE の空枠カードは控えめな表示にする
@@ -144,19 +227,24 @@ function renderMatchCard(match, teams, interactive, matches) {
     inactive: 'OPTIONAL',
   };
 
+  const hasLiveStation = match.status === 'ready' && Boolean(match.stationId && stationCtx?.stationById.has(match.stationId));
+
   const cls = [
     'b-match',
     `status-${match.status}`,
     `bracket-${match.bracket}`,
-  ].join(' ');
+    hasLiveStation ? 'has-station' : '',
+  ].filter(Boolean).join(' ');
 
   const canClear = interactive && !match.isAutoResolved && match.status === 'completed';
+  const stationCtrlHtml = renderMatchStationControl(match, interactive, stationCtx);
 
   return `
     <article class="${cls}" data-match-id="${match.id}">
       <div class="b-match-meta">
         <span class="b-match-code">${escapeHtml(match.code)}</span>
         <span class="b-match-status">${statusLabels[match.status] || match.status}</span>
+        ${stationCtrlHtml}
         ${canClear ? `<button type="button" class="b-match-clear" data-clear-match="${match.id}" title="勝敗を取り消す">↺ 取消</button>` : ''}
       </div>
       <div class="b-match-slots">
@@ -169,11 +257,11 @@ function renderMatchCard(match, teams, interactive, matches) {
 /**
  * ラウンド列を描画
  */
-function renderRoundColumn(roundObj, matches, teams, interactive) {
+function renderRoundColumn(roundObj, matches, teams, interactive, stationCtx) {
   // 両方BYEのみの不要な見かけ上のカードをフィルタするかそのまま出してツリー高さを揃える
   const cardsHtml = roundObj.matchIds.map(id => {
     const m = matches[id];
-    return `<div class="b-match-cell">${renderMatchCard(m, teams, interactive, matches)}</div>`;
+    return `<div class="b-match-cell">${renderMatchCard(m, teams, interactive, matches, stationCtx)}</div>`;
   }).join('');
 
   return `
@@ -210,23 +298,78 @@ function renderChampionBanner(tournament, teams) {
 }
 
 /**
+ * 対戦台ステータスチップ一覧を描画
+ */
+export function renderStationChips(tournament, teams = [], stations = []) {
+  const list = Array.isArray(stations) ? stations : [];
+  if (list.length === 0) {
+    return '<div class="station-empty-hint">対戦台が登録されていません。「⚙ 対戦台設定」から追加してください。</div>';
+  }
+
+  const { stationStatuses } = getStationOccupancy(tournament, list);
+
+  return stationStatuses.map(({ station, activeMatches, activeMatch, reservedMatches, isOccupied, isConflict }) => {
+    if (isOccupied && activeMatch) {
+      const tA = activeMatch.teamA?.state === 'TEAM' ? teams[activeMatch.teamA.teamIndex] : null;
+      const tB = activeMatch.teamB?.state === 'TEAM' ? teams[activeMatch.teamB.teamIndex] : null;
+      const vsText = `${tA?.letter || '?'} vs ${tB?.letter || '?'}`;
+      const matchTitle = `${tA?.name || 'TBD'} vs ${tB?.name || 'TBD'}`;
+      const extraCount = activeMatches.length > 1 ? ` +${activeMatches.length - 1}` : '';
+
+      return `
+        <div class="station-chip is-occupied ${isConflict ? 'is-conflict' : ''}" role="listitem" data-jump-match="${activeMatch.id}" tabindex="0" title="${escapeHtml(station.name)}：${escapeHtml(activeMatch.code)}（${escapeHtml(matchTitle)}）— クリックで該当試合へ移動">
+          <span class="station-chip-dot" aria-hidden="true"></span>
+          <span class="station-chip-name">${escapeHtml(station.name)}</span>
+          <span class="station-chip-match">${escapeHtml(activeMatch.code)} <span class="station-chip-vs">${escapeHtml(vsText)}</span>${extraCount}</span>
+          <button type="button" class="station-chip-release" data-release-match="${activeMatch.id}" title="${escapeHtml(station.name)}の割り当てを解除" aria-label="${escapeHtml(station.name)}の割り当てを解除">×</button>
+        </div>`;
+    }
+
+    const reservedNote = reservedMatches.length > 0
+      ? `<span class="station-chip-reserved" title="事前予約: ${escapeHtml(reservedMatches.map(m => m.code).join(', '))}">予約 ${escapeHtml(reservedMatches[0].code)}</span>`
+      : '';
+    const manualTag = station.autoAssign === false
+      ? '<span class="station-chip-manual">手動</span>'
+      : '';
+
+    return `
+      <button type="button" class="station-chip is-free ${station.autoAssign === false ? 'is-manual-only' : ''}" role="listitem" data-station-id="${escapeHtml(station.id)}" title="${escapeHtml(station.name)}（空き）— クリックで次の待ち試合を割り当て">
+        <span class="station-chip-dot" aria-hidden="true"></span>
+        <span class="station-chip-name">${escapeHtml(station.name)}</span>
+        <span class="station-chip-state">FREE</span>
+        ${manualTag}
+        ${reservedNote}
+      </button>`;
+  }).join('');
+}
+
+/**
  * トーナメント全体を描画
  * @param {Object} tournament
  * @param {Array} teams
- * @param {{ interactive?: boolean, filter?: 'all'|'winners'|'losers' }} options
+ * @param {{ interactive?: boolean, filter?: 'all'|'winners'|'losers', stations?: Array, emptyTitle?: string, emptyDescription?: string, winnersHint?: string, losersHint?: string }} options
  */
-export function renderTournamentBracket(tournament, teams, { interactive = true, filter = 'all' } = {}) {
+export function renderTournamentBracket(tournament, teams, {
+  interactive = true,
+  filter = 'all',
+  stations = [],
+  emptyTitle = 'NO BRACKET DATA',
+  emptyDescription = '2チーム以上編成されている状態で「🎲 ランダム振り分けで生成」を押すと、ダブルイリミネーションのトーナメント表が作成されます。',
+  winnersHint,
+  losersHint,
+} = {}) {
   if (!tournament || !teams || teams.length < 2) {
     return `
       <div class="b-empty-state panel">
-        <div class="b-empty-title">NO BRACKET DATA</div>
-        <p class="b-empty-desc">2チーム以上編成されている状態で「🎲 ランダム振り分けで生成」を押すと、ダブルイリミネーションのトーナメント表が作成されます。</p>
+        <div class="b-empty-title">${escapeHtml(emptyTitle)}</div>
+        <p class="b-empty-desc">${escapeHtml(emptyDescription)}</p>
       </div>`;
   }
 
   const { matches, winnersRounds, losersRounds, finalsRounds } = tournament;
+  const stationCtx = buildStationContext(tournament, stations);
 
-  const winnersCols = winnersRounds.map(r => renderRoundColumn(r, matches, teams, interactive)).join('');
+  const winnersCols = winnersRounds.map(r => renderRoundColumn(r, matches, teams, interactive, stationCtx)).join('');
 
   // Grand Finals 列（Reset が inactive でも、リセットルールが分かるように表示。不要時はコンパクトに）
   const activeFinalsRounds = finalsRounds.filter(r => {
@@ -236,12 +379,16 @@ export function renderTournamentBracket(tournament, teams, { interactive = true,
     }
     return true;
   });
-  const finalsCols = activeFinalsRounds.map(r => renderRoundColumn(r, matches, teams, interactive)).join('');
+  const finalsCols = activeFinalsRounds.map(r => renderRoundColumn(r, matches, teams, interactive, stationCtx)).join('');
 
-  const losersCols = losersRounds.map(r => renderRoundColumn(r, matches, teams, interactive)).join('');
+  const losersCols = losersRounds.map(r => renderRoundColumn(r, matches, teams, interactive, stationCtx)).join('');
 
   const showWinners = filter === 'all' || filter === 'winners';
   const showLosers = (filter === 'all' || filter === 'losers') && losersRounds.length > 0;
+  const resolvedWinnersHint = winnersHint ?? (interactive
+    ? '⠿ ドラッグ＆ドロップで1回戦のチーム配置を入れ替え ／ クリックで勝者進出'
+    : 'LIVE TOURNAMENT BRACKET');
+  const resolvedLosersHint = losersHint ?? 'Winnersの各ラウンド敗者が交差合流・ここで敗北すると敗退（2敗失格）';
 
   return `
     ${renderChampionBanner(tournament, teams)}
@@ -251,7 +398,7 @@ export function renderTournamentBracket(tournament, teams, { interactive = true,
         <div class="b-section-header">
           <span class="b-section-tag winners-tag">UPPER BRACKET</span>
           <h2 class="b-section-title">WINNERS BRACKET &amp; GRAND FINALS</h2>
-          <span class="b-section-hint">${interactive ? '⠿ ドラッグ＆ドロップで1回戦のチーム配置を入れ替え ／ クリックで勝者進出' : 'LIVE TOURNAMENT BRACKET'}</span>
+          <span class="b-section-hint">${escapeHtml(resolvedWinnersHint)}</span>
         </div>
         <div class="b-tree-scroll">
           <div class="b-tree-grid" data-tree-section="winners">
@@ -267,7 +414,7 @@ export function renderTournamentBracket(tournament, teams, { interactive = true,
         <div class="b-section-header">
           <span class="b-section-tag losers-tag">LOWER BRACKET</span>
           <h2 class="b-section-title">LOSERS BRACKET</h2>
-          <span class="b-section-hint">Winnersの各ラウンド敗者が交差合流・ここで敗北すると敗退（2敗失格）</span>
+          <span class="b-section-hint">${escapeHtml(resolvedLosersHint)}</span>
         </div>
         <div class="b-tree-scroll">
           <div class="b-tree-grid is-losers-grid" data-tree-section="losers">
@@ -295,6 +442,7 @@ export function encodeTournamentSnapshot(state) {
       })),
     })),
     tournament: state.tournament,
+    stations: state.settings?.stations || [],
   };
   try {
     return btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
@@ -332,6 +480,7 @@ export function captureBracketAnimationSnapshot(tournament) {
       teamB: m.teamB?.state === 'TEAM' ? m.teamB.teamIndex : null,
       scoreA: m.scoreA ?? 0,
       scoreB: m.scoreB ?? 0,
+      stationId: m.stationId || null,
     };
   }
   return {
@@ -396,6 +545,13 @@ export function applyBracketProgressionAnimations(mountEl, prevSnap, nextTournam
     if ((m.scoreB ?? 0) !== prev.scoreB && slotBEl) {
       const scoreVal = slotBEl.querySelector('.b-score-val, .b-score-static');
       if (scoreVal) scoreVal.classList.add('is-score-pop');
+    }
+
+    // 5. 対戦台が新規に割り当てられたマッチ
+    const nextStationId = m.stationId || null;
+    if (nextStationId && nextStationId !== prev.stationId) {
+      const stationEl = matchEl.querySelector('.b-station-select, .b-station-badge');
+      if (stationEl) stationEl.classList.add('is-station-just-assigned');
     }
   }
 
