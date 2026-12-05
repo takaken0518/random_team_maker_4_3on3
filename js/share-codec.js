@@ -13,6 +13,7 @@ import {
   createDoubleEliminationTournament,
   recalculateTournament,
 } from './tournament-engine.js';
+import { resolvePublicBaseUrl } from './firebase-config.js';
 
 const COLOR_HEX_RE = /^#[0-9a-fA-F]{3,8}$/;
 const DEFAULT_TEAM_COLOR = '#00e5ff';
@@ -146,10 +147,16 @@ export async function encodeShareSnapshot(state) {
     }
   }
 
+  const kindToCode = (kind) => (kind === 'stream' ? 's' : kind === 'free' ? 'f' : 'm');
   const stationsCompact = Array.isArray(state.settings?.stations)
     ? state.settings.stations
       .filter((s) => s && typeof s.name === 'string' && s.name.trim())
-      .map((s) => [String(s.id ?? ''), s.name.trim()])
+      .map((s) => {
+        const code = kindToCode(s.kind);
+        return code === 'm'
+          ? [String(s.id ?? ''), s.name.trim()]
+          : [String(s.id ?? ''), s.name.trim(), code];
+      })
     : [];
 
   const payload = {
@@ -249,14 +256,25 @@ export async function decodeShareSnapshot(token) {
     };
   });
 
+  const codeToKind = (code, name) => {
+    if (code === 's') return 'stream';
+    if (code === 'f') return 'free';
+    if (code === 'm') return 'match';
+    return String(name || '').includes('配信') ? 'stream' : 'match';
+  };
   const stations = Array.isArray(payload.st)
     ? payload.st
       .filter((item) => Array.isArray(item) && typeof item[1] === 'string' && item[1].trim())
-      .map((item, idx) => ({
-        id: String(item[0] ?? '').trim() || `st-${idx + 1}`,
-        name: item[1].trim(),
-        autoAssign: true,
-      }))
+      .map((item, idx) => {
+        const name = item[1].trim();
+        const kind = codeToKind(item[2], name);
+        return {
+          id: String(item[0] ?? '').trim() || `st-${idx + 1}`,
+          name,
+          kind,
+          autoAssign: kind === 'match',
+        };
+      })
     : [];
 
   let tournament = null;
@@ -314,9 +332,9 @@ export async function decodeShareSnapshot(token) {
         recalculateTournament(tournament);
       }
 
-      // 3. 対戦台の割り当て（進行中・事前予約）を復元
+      // 3. 対戦台の割り当て（進行中・事前予約）を復元（フリー台は除外）
       const matchStations = payload.b.ms && typeof payload.b.ms === 'object' ? payload.b.ms : {};
-      const validStationIds = new Set(stations.map((s) => s.id));
+      const validStationIds = new Set(stations.filter(s => s.kind !== 'free').map((s) => s.id));
       for (const [id, stationId] of Object.entries(matchStations)) {
         const m = tournament.matches[id];
         if (!m || (m.status !== 'ready' && m.status !== 'pending')) continue;
@@ -342,12 +360,14 @@ export async function decodeShareSnapshot(token) {
 
 /**
  * 参加者向け閲覧専用ページ (view.html) の共有URLを生成
+ * ローカル環境から外部共有する場合は既定で公開URLを使用する
  * @param {Object} state
- * @param {{ baseUrl?: string, tab?: 'teams'|'tournament' }} [options]
+ * @param {{ baseUrl?: string, tab?: 'teams'|'tournament', usePublicBase?: boolean }} [options]
  * @returns {Promise<string>}
  */
-export async function buildViewerUrl(state, { baseUrl, tab = 'teams' } = {}) {
-  const resolvedBase = baseUrl || (typeof window !== 'undefined' ? window.location.href : 'http://localhost:3000/');
+export async function buildViewerUrl(state, { baseUrl, tab = 'teams', usePublicBase = true } = {}) {
+  const currentBase = baseUrl || (typeof window !== 'undefined' ? window.location.href : 'http://localhost:3000/');
+  const resolvedBase = usePublicBase ? resolvePublicBaseUrl(currentBase) : currentBase;
   const url = new URL('view.html', resolvedBase);
   url.search = '';
   url.hash = '';
@@ -375,8 +395,10 @@ export function parseViewerHashOrSearch(loc) {
   const searchParams = new URLSearchParams(target.search || '');
 
   const dataToken = hashParams.get('d') || searchParams.get('d') || '';
+  const sessionId = searchParams.get('session') || hashParams.get('session') || '';
+  const isLive = searchParams.get('live') === '1' || hashParams.get('live') === '1';
   const rawTab = hashParams.get('tab') || searchParams.get('tab') || '';
   const tab = rawTab === 'tournament' ? 'tournament' : rawTab === 'teams' ? 'teams' : null;
 
-  return { dataToken, tab };
+  return { dataToken, sessionId: sessionId.trim(), isLive, tab };
 }

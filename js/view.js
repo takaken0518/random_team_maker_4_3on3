@@ -11,6 +11,8 @@
 
 import { decodeShareSnapshot, parseViewerHashOrSearch } from './share-codec.js';
 import { renderTournamentBracket, renderBracketConnectors } from './bracket-renderer.js';
+import { getStationOccupancy } from './tournament-engine.js';
+import { watchPublicSession } from './session-sync.js';
 
 const STORAGE_KEY = 'smash_3on3_draft_v1';
 const CHANNEL_NAME = 'smash_3on3_draft_sync';
@@ -29,6 +31,7 @@ const dom = {
   btnToggleFighter: $('btn-viewer-toggle-fighter'),
   fighterLabel: $('viewer-fighter-label'),
   searchResults: $('viewer-search-results'),
+  venueStations: $('viewer-venue-stations'),
   teamsSection: $('viewer-teams-section'),
   teamsGrid: $('viewer-teams-grid'),
   tournamentSection: $('viewer-tournament-section'),
@@ -40,12 +43,14 @@ const dom = {
 };
 
 const viewerState = {
-  mode: 'empty', // 'shared' | 'preview' | 'error' | 'empty'
+  mode: 'empty', // 'shared' | 'preview' | 'live-cloud' | 'live-sse' | 'error' | 'empty'
   teams: [],
   tournament: null,
   stations: [],
   showFighter: true,
   updatedAt: null,
+  sessionTitle: '',
+  errorMessage: '',
   activeView: 'teams', // 'teams' | 'tournament'
   filterMode: 'all', // 'all' | 'winners' | 'losers'
   query: '',
@@ -54,6 +59,9 @@ const viewerState = {
 
 let liveChannel = null;
 let liveListenersAttached = false;
+let cloudUnsubscribe = null;
+let sseSource = null;
+let lastSyncedActiveView = null;
 let toastTimer = null;
 
 function escapeHtml(str) {
@@ -214,10 +222,13 @@ function getTeamTournamentStatus(teamIndex, tournament, teams) {
 
 function renderEmptyOrErrorNotice(kind) {
   if (kind === 'error') {
+    const detail = viewerState.errorMessage
+      ? escapeHtml(viewerState.errorMessage)
+      : '共有URLのデータが破損しているか、一部が欠けています。運営者から最新の参加用URLをもう一度受け取ってください。';
     return `
       <div class="b-empty-state panel viewer-notice">
-        <div class="b-empty-title">INVALID SHARE URL</div>
-        <p class="b-empty-desc">共有URLのデータが破損しているか、一部が欠けています。運営者から最新の参加用URLをもう一度受け取ってください。</p>
+        <div class="b-empty-title">CONNECTION / DATA ERROR</div>
+        <p class="b-empty-desc">${detail}</p>
       </div>`;
   }
   return `
@@ -225,6 +236,71 @@ function renderEmptyOrErrorNotice(kind) {
       <div class="b-empty-title">NO SHARED DATA</div>
       <p class="b-empty-desc">表示するチーム・トーナメントデータがまだありません。運営者から配布された「参加者用共有URL」を開いてください。</p>
     </div>`;
+}
+
+function renderVenueStations() {
+  if (!dom.venueStations) return;
+  const stations = Array.isArray(viewerState.stations) ? viewerState.stations : [];
+  if (stations.length === 0) {
+    dom.venueStations.classList.add('is-hidden');
+    dom.venueStations.innerHTML = '';
+    return;
+  }
+
+  const { stationStatuses, freePlayStations, streamStations } = getStationOccupancy(
+    viewerState.tournament,
+    stations
+  );
+
+  if (freePlayStations.length === 0 && streamStations.length === 0) {
+    dom.venueStations.classList.add('is-hidden');
+    dom.venueStations.innerHTML = '';
+    return;
+  }
+
+  const streamChips = stationStatuses
+    .filter(s => s.isStream)
+    .map(({ station, activeMatch }) => {
+      if (activeMatch) {
+        const tA = activeMatch.teamA?.state === 'TEAM' ? viewerState.teams[activeMatch.teamA.teamIndex] : null;
+        const tB = activeMatch.teamB?.state === 'TEAM' ? viewerState.teams[activeMatch.teamB.teamIndex] : null;
+        const vs = `${tA?.name || 'TBD'} vs ${tB?.name || 'TBD'}`;
+        const bracket = activeMatch.bracket === 'losers' ? 'losers' : 'winners';
+        return `
+          <button type="button" class="viewer-venue-chip is-stream is-clickable" data-jump-match="${escapeHtml(activeMatch.id)}" data-jump-bracket="${bracket}" title="クリックでトーナメント表の該当試合へ移動">
+            <span class="vv-dot" aria-hidden="true"></span>
+            <span class="vv-name">📺 ${escapeHtml(station.name)}</span>
+            <span class="vv-detail">${escapeHtml(activeMatch.code)}: ${escapeHtml(vs)}</span>
+          </button>`;
+      }
+      return `
+        <span class="viewer-venue-chip is-stream is-idle">
+          <span class="vv-dot" aria-hidden="true"></span>
+          <span class="vv-name">📺 ${escapeHtml(station.name)}</span>
+          <span class="vv-detail">次戦待機中</span>
+        </span>`;
+    }).join('');
+
+  const freeChips = freePlayStations.map(st => `
+    <span class="viewer-venue-chip is-freeplay">
+      <span class="vv-dot" aria-hidden="true"></span>
+      <span class="vv-name">🎮 ${escapeHtml(st.name)}</span>
+      <span class="vv-detail">フリー開放</span>
+    </span>`).join('');
+
+  dom.venueStations.classList.remove('is-hidden');
+  dom.venueStations.innerHTML = `
+    ${streamChips ? `
+      <div class="viewer-venue-group">
+        <span class="viewer-venue-label">配信使用台</span>
+        <div class="viewer-venue-list">${streamChips}</div>
+      </div>` : ''}
+    ${freeChips ? `
+      <div class="viewer-venue-group">
+        <span class="viewer-venue-label">フリー台（フリー対戦OK）</span>
+        <div class="viewer-venue-list">${freeChips}</div>
+      </div>` : ''}
+  `;
 }
 
 function renderTeamsGrid() {
@@ -433,7 +509,10 @@ function handleJumpToTeamOrMatch(chip) {
   const matchId = chip.dataset.jumpMatch || '';
   const targetBracket = chip.dataset.jumpBracket || 'winners';
 
-  if (viewerState.activeView === 'tournament' && matchId) {
+  if (matchId && (viewerState.activeView === 'tournament' || Number.isNaN(teamIndex))) {
+    if (viewerState.activeView !== 'tournament') {
+      switchView('tournament');
+    }
     if (viewerState.filterMode !== 'all' && viewerState.filterMode !== targetBracket) {
       viewerState.filterMode = 'all';
       renderTournamentView();
@@ -495,12 +574,17 @@ function renderAll() {
   }
 
   if (dom.modeBadge) {
-    if (viewerState.mode === 'preview') {
+    dom.modeBadge.classList.remove('is-preview', 'is-live');
+    if (viewerState.mode === 'live-cloud' || viewerState.mode === 'live-sse') {
+      dom.modeBadge.textContent = viewerState.sessionTitle
+        ? `LIVE SYNC // ${viewerState.sessionTitle}`
+        : 'LIVE SYNC // リアルタイム同期中';
+      dom.modeBadge.classList.add('is-live');
+    } else if (viewerState.mode === 'preview') {
       dom.modeBadge.textContent = 'LIVE PREVIEW // 閲覧専用';
       dom.modeBadge.classList.add('is-preview');
     } else {
       dom.modeBadge.textContent = 'VIEW ONLY // 閲覧専用';
-      dom.modeBadge.classList.remove('is-preview');
     }
   }
 
@@ -514,6 +598,7 @@ function renderAll() {
     dom.updatedAt.textContent = formatUpdatedAt(viewerState.updatedAt);
   }
 
+  renderVenueStations();
   renderTeamsGrid();
   renderTournamentView();
   renderSearchResultsBar();
@@ -576,7 +661,7 @@ function openTeamDetailModal(team, teamIndex) {
         </div>
         <div class="formation-info">
           <div class="formation-label-row">
-            <div class="formation-label">UNIT ROSTER // VIEW ONLY</div>
+            <div class="formation-label">UNIT ROSTER</div>
           </div>
           <div class="formation-team-name" id="viewer-formation-team-name">${escapeHtml(team.name)}</div>
           ${statusHtml}
@@ -650,13 +735,148 @@ function attachLivePreviewListeners() {
   });
 }
 
-async function loadDataFromLocation({ applyTabFromUrl = true } = {}) {
-  const { dataToken, tab } = parseViewerHashOrSearch(window.location);
+function cleanupRealtimeSubscriptions() {
+  if (cloudUnsubscribe) {
+    try { cloudUnsubscribe(); } catch {}
+    cloudUnsubscribe = null;
+  }
+  if (sseSource) {
+    try { sseSource.close(); } catch {}
+    sseSource = null;
+  }
+}
 
+function applyIncomingRealtimeSnapshot(snapshot, { mode = 'live-sse', title = '', isInitial = false, preferredTab = null } = {}) {
+  if (!snapshot || typeof snapshot !== 'object') return;
+  viewerState.mode = mode;
+  viewerState.errorMessage = '';
+  viewerState.sessionTitle = title || viewerState.sessionTitle || '';
+  viewerState.teams = Array.isArray(snapshot.teams) ? snapshot.teams : [];
+  viewerState.tournament = snapshot.tournament || null;
+  viewerState.stations = Array.isArray(snapshot.stations)
+    ? snapshot.stations
+    : (Array.isArray(snapshot.settings?.stations) ? snapshot.settings.stations : []);
+  viewerState.showFighter = snapshot.showFighter !== undefined
+    ? Boolean(snapshot.showFighter)
+    : snapshot.settings?.showFighter !== false;
+  viewerState.updatedAt = snapshot.updatedAt || Date.now();
+
+  const remoteView = snapshot.activeView === 'tournament' && viewerState.tournament ? 'tournament' : 'teams';
+  if (isInitial) {
+    if (preferredTab === 'tournament' && viewerState.tournament) {
+      switchView('tournament');
+    } else if (preferredTab === 'teams') {
+      switchView('teams');
+    } else {
+      switchView(remoteView);
+    }
+  } else if (remoteView !== lastSyncedActiveView) {
+    switchView(remoteView);
+  }
+  lastSyncedActiveView = remoteView;
+  renderAll();
+}
+
+function connectLocalSseLive({ preferredTab = null } = {}) {
+  if (typeof EventSource === 'undefined') return false;
+  let initialReceived = false;
+  try {
+    sseSource = new EventSource('/api/live-events');
+    sseSource.addEventListener('state', (ev) => {
+      try {
+        const snap = JSON.parse(ev.data);
+        const isFirst = !initialReceived;
+        initialReceived = true;
+        applyIncomingRealtimeSnapshot(snap, {
+          mode: 'live-sse',
+          isInitial: isFirst,
+          preferredTab: isFirst ? preferredTab : null,
+        });
+      } catch {
+        // 無視
+      }
+    });
+    sseSource.onerror = () => {
+      if (!initialReceived && viewerState.teams.length === 0) {
+        if (dom.updatedAt) dom.updatedAt.textContent = 'LIVE待機中...';
+      }
+    };
+  } catch {
+    return false;
+  }
+
+  fetch('/api/live-state', { cache: 'no-store' })
+    .then(r => (r.ok ? r.json() : null))
+    .then(data => {
+      if (data?.snapshot && !initialReceived) {
+        initialReceived = true;
+        applyIncomingRealtimeSnapshot(data.snapshot, {
+          mode: 'live-sse',
+          isInitial: true,
+          preferredTab,
+        });
+      }
+    })
+    .catch(() => {});
+  return true;
+}
+
+async function loadDataFromLocation({ applyTabFromUrl = true } = {}) {
+  const { dataToken, sessionId, isLive, tab } = parseViewerHashOrSearch(window.location);
+  cleanupRealtimeSubscriptions();
+  lastSyncedActiveView = null;
+
+  // 1. Firebase クラウドセッション (?session=...)
+  if (sessionId) {
+    viewerState.mode = 'live-cloud';
+    viewerState.errorMessage = '';
+    if (applyTabFromUrl && tab === 'tournament') {
+      switchView('tournament');
+    }
+    renderAll();
+
+    cloudUnsubscribe = await watchPublicSession(sessionId, {
+      onConnecting: () => {
+        if (dom.updatedAt) dom.updatedAt.textContent = '同期接続中...';
+      },
+      onState: (parsedState, { isInitial, title, updatedAt }) => {
+        applyIncomingRealtimeSnapshot(
+          { ...parsedState, updatedAt },
+          {
+            mode: 'live-cloud',
+            title,
+            isInitial,
+            preferredTab: applyTabFromUrl ? tab : null,
+          }
+        );
+      },
+      onError: (msg) => {
+        viewerState.mode = 'error';
+        viewerState.errorMessage = msg;
+        renderAll();
+      },
+    });
+    return;
+  }
+
+  // 2. ローカルサーバー SSE リアルタイム共有 (?live=1)
+  if (isLive) {
+    viewerState.mode = 'live-sse';
+    viewerState.errorMessage = '';
+    if (applyTabFromUrl && tab) {
+      switchView(tab);
+    }
+    connectLocalSseLive({ preferredTab: applyTabFromUrl ? tab : null });
+    renderAll();
+    return;
+  }
+
+  // 3. URL 埋め込みスナップショット (#d=...)
   if (dataToken) {
     const decoded = await decodeShareSnapshot(dataToken);
     if (!decoded) {
       viewerState.mode = 'error';
+      viewerState.errorMessage = '';
       viewerState.teams = [];
       viewerState.tournament = null;
       viewerState.stations = [];
@@ -666,6 +886,7 @@ async function loadDataFromLocation({ applyTabFromUrl = true } = {}) {
     }
 
     viewerState.mode = 'shared';
+    viewerState.errorMessage = '';
     viewerState.teams = decoded.teams;
     viewerState.tournament = decoded.tournament;
     viewerState.stations = decoded.stations || [];
@@ -683,7 +904,7 @@ async function loadDataFromLocation({ applyTabFromUrl = true } = {}) {
     return;
   }
 
-  // トークンが無い場合: 同一ブラウザでのプレビュー（読み取り専用）
+  // 4. トークンが無い場合: 同一ブラウザプレビュー（またはローカルサーバーAPIがあれば自動接続）
   const preview = readLocalPreviewSnapshot();
   attachLivePreviewListeners();
 
@@ -710,6 +931,7 @@ async function loadDataFromLocation({ applyTabFromUrl = true } = {}) {
     if (applyTabFromUrl) {
       switchView('teams');
     }
+    connectLocalSseLive({ preferredTab: applyTabFromUrl ? tab : null });
   }
 
   renderAll();
@@ -771,6 +993,14 @@ function initViewer() {
   if (dom.searchResults) {
     dom.searchResults.addEventListener('click', (e) => {
       const chip = e.target.closest('.viewer-jump-chip');
+      if (!chip) return;
+      handleJumpToTeamOrMatch(chip);
+    });
+  }
+
+  if (dom.venueStations) {
+    dom.venueStations.addEventListener('click', (e) => {
+      const chip = e.target.closest('.viewer-venue-chip.is-clickable[data-jump-match]');
       if (!chip) return;
       handleJumpToTeamOrMatch(chip);
     });

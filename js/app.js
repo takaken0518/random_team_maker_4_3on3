@@ -12,6 +12,7 @@ import {
 } from './session-sync.js';
 import {
   getFirebaseConfig,
+  isLocalOrPrivateHost,
   parseFirebaseConfigInput,
   saveLocalFirebaseConfig,
   clearLocalFirebaseConfig,
@@ -20,18 +21,20 @@ import {
   createPlayer, readCsvFile, validateTeamConfig, recommendedTeamCount, SAMPLE_PLAYERS,
 } from './participants.js';
 import {
-  initializeDraft, getCurrentStep, selectNextWinner, commitWinner, undoStep, renameTeam, swapTeamSlots, TEAM_COLORS,
+  initializeDraft, getCurrentStep, selectNextWinner, commitWinner, undoStep, quickAssignTeams, renameTeam, swapTeamSlots, TEAM_COLORS,
 } from './draft-engine.js';
 import {
   generateAndSaveTournament, updateMatchResult, resetTournamentResults, swapTournamentSlots,
   getStationOccupancy, getUnassignedReadyMatches, autoAssignAllStations, autoAssignStationToMatch,
   assignNextMatchToStation, setMatchStation, clearAllMatchStations, saveStationsConfig, toggleAutoAssignStations,
+  setStationKind, selectPrimaryStreamStation,
 } from './tournament-engine.js';
 import {
   renderTournamentBracket, renderStationChips, encodeTournamentSnapshot,
   captureBracketAnimationSnapshot, applyBracketProgressionAnimations, renderBracketConnectors,
 } from './bracket-renderer.js';
 import { buildViewerUrl } from './share-codec.js';
+import { renderQrSvg, renderQrDataUrl } from './qr-code.js';
 import { animation } from './animation.js';
 import { sound } from './audio.js';
 
@@ -53,6 +56,7 @@ const dom = {
   teamsGrid: $('teams-grid'),
   controlBar: $('control-bar'),
   btnDrawNext: $('btn-draw-next'),
+  btnQuickDraft: $('btn-quick-draft'),
   btnUndo: $('btn-undo'),
   btnOpenParticipants: $('btn-open-participants'),
   btnToggleFighter: $('btn-toggle-fighter'),
@@ -61,16 +65,37 @@ const dom = {
   bgModeLabel: $('bg-mode-label'),
   btnReset: $('btn-reset'),
   btnShareViewer: $('btn-share-viewer'),
-  btnShareViewerTournament: $('btn-share-viewer-tournament'),
   formationOverlay: $('formation-overlay'),
   // 共有モーダル
   modalShareViewer: $('modal-share-viewer'),
   btnCloseShareViewer: $('btn-close-share-viewer'),
   btnCancelShareViewer: $('btn-cancel-share-viewer'),
+  shareModeBanner: $('share-mode-banner'),
+  shareModeBadge: $('share-mode-badge'),
+  shareModeDesc: $('share-mode-desc'),
+  shareRealtimeCta: $('share-realtime-cta'),
+  shareRealtimeCtaText: $('share-realtime-cta-text'),
+  btnStartRealtimeFromShare: $('btn-start-realtime-from-share'),
+  btnOpenSessionFromShare: $('btn-open-session-from-share'),
+  shareHostTargetGroup: $('share-host-target-group'),
+  shareInitialTabGroup: $('share-initial-tab-group'),
   inputShareUrl: $('input-share-url'),
   shareUrlNote: $('share-url-note'),
+  shareQrPreview: $('share-qr-preview'),
+  shareQrCaption: $('share-qr-caption'),
+  btnZoomShareQr: $('btn-zoom-share-qr'),
+  btnDownloadShareQr: $('btn-download-share-qr'),
   linkPreviewViewer: $('link-preview-viewer'),
   btnCopyShareUrl: $('btn-copy-share-url'),
+  // QR拡大モーダル
+  modalQrZoom: $('modal-qr-zoom'),
+  btnCloseQrZoom: $('btn-close-qr-zoom'),
+  btnFooterCloseQrZoom: $('btn-footer-close-qr-zoom'),
+  qrZoomFrame: $('qr-zoom-frame'),
+  qrZoomSubtitle: $('qr-zoom-subtitle'),
+  qrZoomUrl: $('qr-zoom-url'),
+  btnDownloadZoomQr: $('btn-download-zoom-qr'),
+  btnCopyZoomQrUrl: $('btn-copy-zoom-qr-url'),
   // ビュー切替 & トーナメント
   tabViewDraft: $('tab-view-draft'),
   tabViewTournament: $('tab-view-tournament'),
@@ -89,6 +114,8 @@ const dom = {
   stationPanel: $('station-panel'),
   stationSummaryBadge: $('station-summary-badge'),
   stationWaitingBadge: $('station-waiting-badge'),
+  stationFreeplayBadge: $('station-freeplay-badge'),
+  selectStreamStation: $('select-stream-station'),
   btnToggleAutoStation: $('btn-toggle-auto-station'),
   autoStationLabel: $('auto-station-label'),
   btnAutoAssignStations: $('btn-auto-assign-stations'),
@@ -105,8 +132,10 @@ const dom = {
   btnStationCountPlus: $('btn-station-count-plus'),
   btnGenerateStations: $('btn-generate-stations'),
   btnAddStreamStation: $('btn-add-stream-station'),
+  btnAddFreeplayStation: $('btn-add-freeplay-station'),
   stationAddForm: $('station-add-form'),
   inputStationName: $('input-station-name'),
+  inputStationKind: $('input-station-kind'),
   inputStationAuto: $('input-station-auto'),
   stationEditCount: $('station-edit-count'),
   stationEditList: $('station-edit-list'),
@@ -171,6 +200,7 @@ const dom = {
   btnSaveSessionTitle: $('btn-save-session-title'),
   inputViewUrl: $('input-view-url'),
   btnCopyViewUrl: $('btn-copy-view-url'),
+  btnSessionShowQr: $('btn-session-show-qr'),
   btnCopyObsBracket: $('btn-copy-obs-bracket'),
   btnCopyObsTeam: $('btn-copy-obs-team'),
   sessionOrganizerBox: $('session-organizer-box'),
@@ -229,6 +259,48 @@ async function copyTextToClipboard(text, successMsg) {
 let editingStations = [];
 // 対戦台ジャンプハイライトタイマー
 let stationHighlightTimer = null;
+// ローカルサーバー (/api/live-state) 利用可否キャッシュ
+let localLiveApiAvailable = false;
+let localLivePushTimer = null;
+
+function pushStateToLocalServer(state) {
+  if (!localLiveApiAvailable || isReadOnly() || typeof fetch !== 'function') return;
+  clearTimeout(localLivePushTimer);
+  localLivePushTimer = setTimeout(() => {
+    try {
+      fetch('/api/live-state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          teams: state.teams || [],
+          tournament: state.tournament || null,
+          stations: state.settings?.stations || [],
+          showFighter: state.settings?.showFighter !== false,
+          activeView,
+        }),
+      }).catch(() => {});
+    } catch {
+      // 無視
+    }
+  }, 150);
+}
+
+async function detectLocalLiveServer() {
+  if (typeof fetch !== 'function') return false;
+  try {
+    const res = await fetch('/api/live-state', { cache: 'no-store' });
+    if (!res.ok) return false;
+    const json = await res.json();
+    localLiveApiAvailable = Boolean(json && json.available);
+    if (localLiveApiAvailable && !isReadOnly()) {
+      pushStateToLocalServer(store.getState());
+    }
+    return localLiveApiAvailable;
+  } catch {
+    localLiveApiAvailable = false;
+    return false;
+  }
+}
 
 function escapeHtml(str) {
   return String(str ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -243,6 +315,7 @@ function showToast(message, duration = 2600) {
 }
 
 function getActiveModal() {
+  if (dom.modalQrZoom && dom.modalQrZoom.classList.contains('is-active')) return dom.modalQrZoom;
   if (dom.modalParticipants.classList.contains('is-active')) return dom.modalParticipants;
   if (dom.modalStations && dom.modalStations.classList.contains('is-active')) return dom.modalStations;
   if (dom.modalShareViewer && dom.modalShareViewer.classList.contains('is-active')) return dom.modalShareViewer;
@@ -302,6 +375,13 @@ function renderUI(state) {
 
   const readonly = isReadOnly();
   dom.btnDrawNext.disabled = readonly || state.isSpinning || done >= total || total === 0;
+  if (dom.btnQuickDraft) {
+    dom.btnQuickDraft.disabled = readonly || state.isSpinning || state.players.length === 0 || state.teams.length === 0;
+    const isComplete = total > 0 && done >= total;
+    dom.btnQuickDraft.innerHTML = isComplete
+      ? '<span>⚡ 一括再振り分け</span>'
+      : '<span>⚡ クイック振り分け</span>';
+  }
   dom.btnUndo.disabled = readonly || state.isSpinning || state.history.length === 0;
 
   // ステージ
@@ -397,21 +477,41 @@ function renderStationPanel(state) {
   const t = state.tournament;
   const stations = state.settings?.stations || [];
   const autoEnabled = Boolean(state.settings?.autoAssignStations);
-  const { freeStations, autoFreeStations } = getStationOccupancy(t, stations);
+  const readonly = isReadOnly();
+  const { freeStations, autoFreeStations, freePlayStations, streamStations, progressionStations } = getStationOccupancy(t, stations);
   const waitingMatches = getUnassignedReadyMatches(t);
   const assignedCount = t && t.matches
     ? Object.values(t.matches).filter(m => m && m.stationId).length
     : 0;
 
   if (dom.stationSummaryBadge) {
-    dom.stationSummaryBadge.textContent = stations.length > 0
-      ? `空き ${freeStations.length} / ${stations.length}台`
-      : '台未設定';
-    dom.stationSummaryBadge.classList.toggle('is-full', stations.length > 0 && freeStations.length === 0);
+    dom.stationSummaryBadge.textContent = progressionStations.length > 0
+      ? `空き ${freeStations.length} / ${progressionStations.length}台`
+      : '進行台なし';
+    dom.stationSummaryBadge.classList.toggle('is-full', progressionStations.length > 0 && freeStations.length === 0);
   }
   if (dom.stationWaitingBadge) {
     dom.stationWaitingBadge.textContent = `割当待ち ${waitingMatches.length}試合`;
     dom.stationWaitingBadge.classList.toggle('is-hidden', !t || waitingMatches.length === 0);
+  }
+  if (dom.stationFreeplayBadge) {
+    dom.stationFreeplayBadge.textContent = `🎮 フリー台 ${freePlayStations.length}台`;
+    dom.stationFreeplayBadge.classList.toggle('is-hidden', freePlayStations.length === 0);
+  }
+  if (dom.selectStreamStation) {
+    const multiStreamOption = streamStations.length > 1
+      ? `<option value="__multi__" selected>複数設定中 (${streamStations.length}台)</option>`
+      : '';
+    const opts = [
+      `<option value=""${streamStations.length === 0 ? ' selected' : ''}>なし</option>`,
+      multiStreamOption,
+      ...progressionStations.map(st => {
+        const selected = streamStations.length === 1 && streamStations[0].id === st.id ? ' selected' : '';
+        return `<option value="${escapeHtml(st.id)}"${selected}>${escapeHtml(st.name)}</option>`;
+      }),
+    ].join('');
+    dom.selectStreamStation.innerHTML = opts;
+    dom.selectStreamStation.disabled = readonly || progressionStations.length === 0;
   }
   if (dom.btnToggleAutoStation) {
     dom.btnToggleAutoStation.setAttribute('aria-pressed', String(autoEnabled));
@@ -427,7 +527,7 @@ function renderStationPanel(state) {
     dom.btnClearAllStations.disabled = !t || assignedCount === 0;
   }
   if (dom.stationChips) {
-    dom.stationChips.innerHTML = renderStationChips(t, state.teams, stations);
+    dom.stationChips.innerHTML = renderStationChips(t, state.teams, stations, { readonly });
   }
 }
 
@@ -659,6 +759,47 @@ function handleUndo() {
     setStageSystemLabel('UNDO', '直前の抽選を取り消しました');
     showToast('直前の抽選を取り消しました');
   }
+}
+
+async function handleQuickDraft() {
+  if (isReadOnly()) return;
+  if (animation.skipFormation()) return;
+
+  const state = store.getState();
+  if (state.isSpinning) return;
+  if (!state.players.length || !state.teams.length) {
+    showToast('参加者とチームを設定してください');
+    return;
+  }
+
+  const total = state.draftQueue.length;
+  const done = state.currentStepIndex;
+  const isComplete = total > 0 && done >= total;
+  if (isComplete) {
+    const msg = state.tournament
+      ? '全チーム確定済みです。メンバーをランダムに再振り分けしますか？（※作成済みのトーナメント表はリセットされます）'
+      : '全チーム確定済みです。メンバーをランダムに再振り分けしますか？';
+    if (!confirm(msg)) return;
+  }
+
+  sound.init();
+  animation.stopFinale();
+  lastConfirmed = null;
+
+  const res = quickAssignTeams({ reshuffleAll: isComplete });
+  if (!res) return;
+
+  dom.stageCard.classList.remove('is-locked', 'impact');
+  store.setState({ isSpinning: true });
+
+  const latest = store.getState();
+  if (dom.teamsGrid) {
+    await animation.playQuickTeamDraft(dom.teamsGrid, latest.players, res.assignedSlots);
+  }
+
+  store.setState({ isSpinning: false });
+  animation.startFinale();
+  showToast(`⚡ ${res.totalAssigned}名をランダムに振り分けました！（Zキーで戻せます）`, 3600);
 }
 
 function handleToggleBg() {
@@ -898,7 +1039,11 @@ function openStationsModal() {
     dom.inputStationCount.value = Math.max(1, Math.min(32, editingStations.length || 4));
   }
   if (dom.inputStationName) dom.inputStationName.value = '';
-  if (dom.inputStationAuto) dom.inputStationAuto.checked = true;
+  if (dom.inputStationKind) dom.inputStationKind.value = 'match';
+  if (dom.inputStationAuto) {
+    dom.inputStationAuto.checked = true;
+    dom.inputStationAuto.disabled = false;
+  }
   if (dom.checkboxAutoAssignStations) {
     dom.checkboxAutoAssignStations.checked = Boolean(state.settings?.autoAssignStations);
   }
@@ -924,16 +1069,25 @@ function renderStationsEditList() {
     dom.stationEditList.innerHTML = '<li class="player-list-empty">対戦台がありません。上のフォームまたは台数指定から追加してください。</li>';
     return;
   }
-  dom.stationEditList.innerHTML = editingStations.map((st, idx) => `
+  dom.stationEditList.innerHTML = editingStations.map((st, idx) => {
+    const kind = st.kind === 'stream' ? 'stream' : st.kind === 'free' ? 'free' : 'match';
+    const isFree = kind === 'free';
+    return `
     <li class="station-edit-row" data-station-index="${idx}">
       <span class="station-edit-num">${idx + 1}</span>
       <input type="text" class="form-input station-edit-name" value="${escapeHtml(st.name)}" maxlength="24" aria-label="対戦台 ${idx + 1} の名前">
+      <select class="form-input station-edit-kind" aria-label="対戦台 ${idx + 1} の種別">
+        <option value="match"${kind === 'match' ? ' selected' : ''}>⚔ 進行台</option>
+        <option value="stream"${kind === 'stream' ? ' selected' : ''}>📺 配信台</option>
+        <option value="free"${kind === 'free' ? ' selected' : ''}>🎮 フリー台</option>
+      </select>
       <label class="radio-label station-edit-auto-label" title="空き台自動割当の対象に含める">
-        <input type="checkbox" class="station-edit-auto" ${st.autoAssign !== false ? 'checked' : ''}>
+        <input type="checkbox" class="station-edit-auto" ${!isFree && st.autoAssign !== false ? 'checked' : ''} ${isFree ? 'disabled' : ''}>
         <span>自動</span>
       </label>
       <button type="button" class="btn btn-danger btn-icon station-edit-delete" data-delete-station="${idx}" aria-label="${escapeHtml(st.name)}を削除">削除</button>
-    </li>`).join('');
+    </li>`;
+  }).join('');
 }
 
 function createUniqueStationId(basePrefix = 'st') {
@@ -963,6 +1117,27 @@ function handleAddStreamStation() {
   editingStations.push({
     id: createUniqueStationId('stream'),
     name,
+    kind: 'stream',
+    autoAssign: false,
+  });
+  renderStationsEditList();
+  if (dom.stationEditList) {
+    dom.stationEditList.scrollTop = dom.stationEditList.scrollHeight;
+  }
+}
+
+function handleAddFreeplayStation() {
+  const hasBaseName = editingStations.some(st => st.name === 'フリー台');
+  let name = 'フリー台';
+  if (hasBaseName) {
+    let idx = 2;
+    while (editingStations.some(st => st.name === `フリー台${idx}`)) idx++;
+    name = `フリー台${idx}`;
+  }
+  editingStations.push({
+    id: createUniqueStationId('free'),
+    name,
+    kind: 'free',
     autoAssign: false,
   });
   renderStationsEditList();
@@ -983,10 +1158,15 @@ function handleStationAddSubmit(e) {
     dom.inputStationName?.select();
     return;
   }
+  const kind = dom.inputStationKind?.value || 'match';
+  const autoAssign = kind === 'free'
+    ? false
+    : (dom.inputStationAuto ? dom.inputStationAuto.checked : true);
   editingStations.push({
-    id: createUniqueStationId('st'),
+    id: createUniqueStationId(kind === 'stream' ? 'stream' : kind === 'free' ? 'free' : 'st'),
     name,
-    autoAssign: dom.inputStationAuto ? dom.inputStationAuto.checked : true,
+    kind,
+    autoAssign,
   });
   if (dom.inputStationName) dom.inputStationName.value = '';
   renderStationsEditList();
@@ -1003,11 +1183,15 @@ function handleSaveStations() {
   nameInputs.forEach((row) => {
     const idx = parseInt(row.dataset.stationIndex, 10);
     const nameInput = row.querySelector('.station-edit-name');
+    const kindSelect = row.querySelector('.station-edit-kind');
     const autoInput = row.querySelector('.station-edit-auto');
     if (editingStations[idx]) {
       const trimmed = nameInput?.value.trim();
       if (trimmed) editingStations[idx].name = trimmed;
-      if (autoInput) editingStations[idx].autoAssign = autoInput.checked;
+      if (kindSelect) editingStations[idx].kind = kindSelect.value;
+      if (autoInput) {
+        editingStations[idx].autoAssign = editingStations[idx].kind === 'free' ? false : autoInput.checked;
+      }
     }
   });
 
@@ -1126,25 +1310,22 @@ function renderSessionUI(info) {
     }
   }
 
-  // Firebase 設定ステータス
+  // 接続バックエンド / Firebase 設定ステータス
   const fb = getFirebaseConfig();
   if (dom.firebaseConfigStatusText) {
     if (fb.source === 'file') {
-      dom.firebaseConfigStatusText.textContent = '設定済み (firebase-config.js)';
+      dom.firebaseConfigStatusText.textContent = 'Firebase設定済み (firebase-config.js)';
       dom.firebaseConfigStatusText.classList.add('is-configured');
     } else if (fb.source === 'localStorage') {
-      dom.firebaseConfigStatusText.textContent = '一時設定済み (ブラウザ内)';
+      dom.firebaseConfigStatusText.textContent = 'Firebase一時設定済み';
       dom.firebaseConfigStatusText.classList.add('is-configured');
     } else {
-      dom.firebaseConfigStatusText.textContent = '未設定';
-      dom.firebaseConfigStatusText.classList.remove('is-configured');
+      dom.firebaseConfigStatusText.textContent = '標準クラウド中継 (設定不要)';
+      dom.firebaseConfigStatusText.classList.add('is-configured');
     }
   }
   if (dom.btnClearFirebaseConfig) {
     dom.btnClearFirebaseConfig.classList.toggle('is-hidden', fb.source !== 'localStorage');
-  }
-  if (dom.firebaseConfigDetails && fb.source === 'none' && !dom.firebaseConfigDetails.dataset.userToggled) {
-    dom.firebaseConfigDetails.open = true;
   }
 
   // セッションモーダル内の切り替え
@@ -1275,6 +1456,7 @@ async function initApp() {
     renderUI(state);
     if (meta?.source === 'local') {
       sessionSync.schedulePush(state);
+      pushStateToLocalServer(state);
     }
   });
   sessionSync.subscribeStatus((info) => {
@@ -1282,6 +1464,7 @@ async function initApp() {
     renderUI(store.getState());
   });
   renderUI(store.getState());
+  void detectLocalLiveServer();
 
   window.addEventListener('resize', () => {
     if (activeView === 'tournament' && dom.tournamentBracketMount) {
@@ -1297,6 +1480,13 @@ async function initApp() {
     if (activeView === 'tournament') switchView('draft');
     handleDrawNext();
   });
+  if (dom.btnQuickDraft) {
+    dom.btnQuickDraft.addEventListener('click', () => {
+      if (isReadOnly()) return;
+      if (activeView === 'tournament') switchView('draft');
+      void handleQuickDraft();
+    });
+  }
   // 抽選中にステージをクリックするとスキップ（時短）
   dom.stageCard.addEventListener('click', (e) => {
     if (e.target.closest('#stage-tournament-cta')) return;
@@ -1366,6 +1556,22 @@ async function initApp() {
   }
 
   // 対戦台管理バー
+  if (dom.selectStreamStation) {
+    dom.selectStreamStation.addEventListener('change', () => {
+      if (isReadOnly()) return;
+      const val = dom.selectStreamStation.value;
+      if (val === '__multi__') return;
+      const res = selectPrimaryStreamStation(val);
+      if (!res) return;
+      sound.init();
+      sound.playDecodeBlip();
+      if (res.streamStation) {
+        showToast(`📺 「${res.streamStation.name}」を配信台に設定しました`);
+      } else {
+        showToast('配信台の指定を解除しました');
+      }
+    });
+  }
   if (dom.btnToggleAutoStation) {
     dom.btnToggleAutoStation.addEventListener('click', () => {
       if (isReadOnly()) return;
@@ -1418,9 +1624,29 @@ async function initApp() {
     dom.btnOpenStations.addEventListener('click', openStationsModal);
   }
 
-  // 対戦台チップのクリック操作（解除・ジャンプ・空き台割当）
+  // 対戦台チップのクリック操作（種別変更・解除・ジャンプ・空き台割当）
   if (dom.stationChips) {
     dom.stationChips.addEventListener('click', (e) => {
+      const kindBtn = e.target.closest('.station-chip-kind-btn[data-set-station-kind][data-station-id]');
+      if (kindBtn) {
+        e.stopPropagation();
+        if (isReadOnly()) return;
+        const stationId = kindBtn.dataset.stationId;
+        const nextKind = kindBtn.dataset.setStationKind;
+        const res = setStationKind(stationId, nextKind);
+        if (res) {
+          sound.init();
+          sound.playDecodeBlip();
+          if (nextKind === 'free') {
+            const rel = res.releasedMatchCodes.length > 0 ? `（${res.releasedMatchCodes.join(', ')} から解放）` : '';
+            showToast(`🎮 「${res.station.name}」をフリー台に設定しました${rel}`);
+          } else {
+            showToast(`⚔ 「${res.station.name}」をトーナメント進行台に戻しました`);
+          }
+        }
+        return;
+      }
+
       const releaseBtn = e.target.closest('.station-chip-release');
       if (releaseBtn) {
         e.stopPropagation();
@@ -1456,11 +1682,17 @@ async function initApp() {
     });
     dom.stationChips.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' && e.code !== 'Space') return;
-      if (e.target.closest('.station-chip-release')) return;
+      if (e.target.closest('.station-chip-release') || e.target.closest('.station-chip-kind-btn')) return;
       const occupiedChip = e.target.closest('.station-chip.is-occupied[data-jump-match]');
       if (occupiedChip) {
         e.preventDefault();
         jumpToMatchCard(occupiedChip.dataset.jumpMatch);
+        return;
+      }
+      const freeChip = e.target.closest('.station-chip.is-free[data-station-id]');
+      if (freeChip && !isReadOnly()) {
+        e.preventDefault();
+        freeChip.click();
       }
     });
   }
@@ -1482,6 +1714,21 @@ async function initApp() {
   }
   if (dom.btnGenerateStations) dom.btnGenerateStations.addEventListener('click', handleGenerateStationsByCount);
   if (dom.btnAddStreamStation) dom.btnAddStreamStation.addEventListener('click', handleAddStreamStation);
+  if (dom.btnAddFreeplayStation) dom.btnAddFreeplayStation.addEventListener('click', handleAddFreeplayStation);
+  if (dom.inputStationKind) {
+    dom.inputStationKind.addEventListener('change', () => {
+      const kind = dom.inputStationKind.value;
+      if (dom.inputStationAuto) {
+        if (kind === 'free') {
+          dom.inputStationAuto.checked = false;
+          dom.inputStationAuto.disabled = true;
+        } else {
+          dom.inputStationAuto.disabled = false;
+          dom.inputStationAuto.checked = kind === 'match';
+        }
+      }
+    });
+  }
   if (dom.stationAddForm) dom.stationAddForm.addEventListener('submit', handleStationAddSubmit);
   if (dom.stationEditList) {
     dom.stationEditList.addEventListener('input', (e) => {
@@ -1498,6 +1745,13 @@ async function initApp() {
       if (!row) return;
       const idx = parseInt(row.dataset.stationIndex, 10);
       if (!editingStations[idx]) return;
+      if (e.target.classList.contains('station-edit-kind')) {
+        const nextKind = e.target.value;
+        editingStations[idx].kind = nextKind;
+        editingStations[idx].autoAssign = nextKind === 'match';
+        renderStationsEditList();
+        return;
+      }
       if (e.target.classList.contains('station-edit-auto')) {
         editingStations[idx].autoAssign = e.target.checked;
       }
@@ -1864,20 +2118,200 @@ async function initApp() {
   dom.btnCloseParticipants.addEventListener('click', closeParticipantsModal);
   dom.btnCancelParticipants.addEventListener('click', closeParticipantsModal);
 
-  // 参加者用 閲覧URL共有モーダル
+  // 参加者用 閲覧URL共有 & QRコードモーダル
   let shareGenerationSeq = 0;
+  let currentShareUrl = '';
+  let lastFocusedBeforeQrZoom = null;
+
+  const openQrZoomModal = (url, subtitle = 'スマートフォンのカメラで読み取ってください') => {
+    if (!dom.modalQrZoom || !url) return;
+    lastFocusedBeforeQrZoom = document.activeElement;
+    if (dom.qrZoomFrame) {
+      try {
+        dom.qrZoomFrame.innerHTML = renderQrSvg(url, { margin: 4 });
+      } catch {
+        dom.qrZoomFrame.innerHTML = '<div class="share-qr-error">QRコードを生成できませんでした</div>';
+      }
+    }
+    if (dom.qrZoomSubtitle) dom.qrZoomSubtitle.textContent = subtitle;
+    if (dom.qrZoomUrl) dom.qrZoomUrl.value = url;
+    dom.modalQrZoom.classList.add('is-active');
+    dom.modalQrZoom.setAttribute('aria-hidden', 'false');
+    setTimeout(() => dom.btnFooterCloseQrZoom?.focus(), 50);
+  };
+
+  const closeQrZoomModal = () => {
+    if (!dom.modalQrZoom) return;
+    dom.modalQrZoom.classList.remove('is-active');
+    dom.modalQrZoom.setAttribute('aria-hidden', 'true');
+    if (lastFocusedBeforeQrZoom && typeof lastFocusedBeforeQrZoom.focus === 'function') {
+      lastFocusedBeforeQrZoom.focus();
+    }
+  };
+
+  const downloadQrImage = (url) => {
+    if (!url) return;
+    try {
+      const dataUrl = renderQrDataUrl(url, { scale: 10, margin: 4 });
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = 'unit_draft_viewer_qr.png';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast('QRコード画像を保存しました');
+    } catch {
+      showToast('QRコード画像の生成に失敗しました');
+    }
+  };
+
+  const updateQrPreview = (url, captionText = 'スマホで読み取り') => {
+    currentShareUrl = url || '';
+    if (dom.shareQrPreview) {
+      if (!url) {
+        dom.shareQrPreview.innerHTML = '<div class="share-qr-placeholder">未接続</div>';
+      } else {
+        try {
+          dom.shareQrPreview.innerHTML = renderQrSvg(url, { margin: 3 });
+        } catch {
+          dom.shareQrPreview.innerHTML = '<div class="share-qr-placeholder">URL長超過</div>';
+        }
+      }
+    }
+    if (dom.shareQrCaption) dom.shareQrCaption.textContent = captionText;
+    if (dom.btnZoomShareQr) dom.btnZoomShareQr.disabled = !url;
+    if (dom.btnDownloadShareQr) dom.btnDownloadShareQr.disabled = !url;
+    if (dom.btnCopyShareUrl) dom.btnCopyShareUrl.disabled = !url;
+  };
+
+  const setPreviewHref = (previewUrl) => {
+    if (!dom.linkPreviewViewer) return;
+    dom.linkPreviewViewer.href = previewUrl || 'view.html';
+    dom.linkPreviewViewer.classList.toggle('is-disabled', !previewUrl);
+  };
+
   const refreshShareModalUrl = async () => {
     if (!dom.inputShareUrl) return;
     const seq = ++shareGenerationSeq;
     const state = store.getState();
+    const shareMode = document.querySelector('input[name="share-mode"]:checked')?.value || 'realtime';
     const selectedTab = document.querySelector('input[name="share-initial-tab"]:checked')?.value || 'teams';
-    const url = await buildViewerUrl(state, { tab: selectedTab });
+    const isLocalEnv = isLocalOrPrivateHost(window.location.href);
+    if (dom.shareHostTargetGroup) {
+      dom.shareHostTargetGroup.classList.toggle('is-hidden', !isLocalEnv);
+    }
+    const hostTarget = document.querySelector('input[name="share-host-target"]:checked')?.value || 'public';
+    const usePublicBase = !isLocalEnv || hostTarget !== 'local';
+    const info = sessionSync.getInfo();
+
+    if (shareMode === 'realtime') {
+      if (dom.shareInitialTabGroup) dom.shareInitialTabGroup.classList.remove('is-hidden');
+      if (info.sessionId && info.status !== 'error') {
+        const urls = buildSessionUrls(window.location.href, info.sessionId, null, { usePublicBase });
+        const u = new URL(urls.participantViewUrl);
+        if (selectedTab === 'tournament') u.searchParams.set('tab', 'tournament');
+        const finalUrl = u.toString();
+
+        const previewU = new URL(isLocalEnv ? urls.localParticipantViewUrl : urls.participantViewUrl);
+        if (selectedTab === 'tournament') previewU.searchParams.set('tab', 'tournament');
+
+        if (seq !== shareGenerationSeq) return;
+        dom.inputShareUrl.value = finalUrl;
+        if (dom.shareModeBadge) {
+          dom.shareModeBadge.textContent = usePublicBase ? 'LIVE SYNC // CLOUD' : 'LIVE SYNC // LOCAL';
+          dom.shareModeBadge.className = 'share-mode-badge is-live';
+        }
+        if (dom.shareModeDesc) {
+          dom.shareModeDesc.textContent = usePublicBase
+            ? 'インターネット越しにリアルタイム同期中！別Wi-Fiやスマホ4G/5G回線からも閲覧・自動更新されます。'
+            : '同一PC・ローカル確認用URLを表示中です（別Wi-Fiのスマホには「公開URL」を選んでください）。';
+        }
+        if (dom.shareRealtimeCta) dom.shareRealtimeCta.classList.add('is-hidden');
+        if (dom.shareUrlNote) {
+          dom.shareUrlNote.textContent = `セッション「${info.title || info.sessionId}」に同期中（設定不要）。URLの再配布なしで最新状態が反映されます。`;
+        }
+        updateQrPreview(finalUrl, usePublicBase ? '別Wi-Fi対応 LIVE QR' : 'ローカルLIVE確認QR');
+        setPreviewHref(previewU.toString());
+        return;
+      }
+
+      if (!usePublicBase && localLiveApiAvailable) {
+        const u = new URL('view.html', window.location.href);
+        u.search = '';
+        u.hash = '';
+        u.searchParams.set('live', '1');
+        if (selectedTab === 'tournament') u.searchParams.set('tab', 'tournament');
+        const finalUrl = u.toString();
+        if (seq !== shareGenerationSeq) return;
+        pushStateToLocalServer(state);
+        dom.inputShareUrl.value = finalUrl;
+        if (dom.shareModeBadge) {
+          dom.shareModeBadge.textContent = 'LIVE SYNC // LOCAL SERVER';
+          dom.shareModeBadge.className = 'share-mode-badge is-live';
+        }
+        if (dom.shareModeDesc) {
+          dom.shareModeDesc.textContent = 'ローカルサーバー経由でリアルタイム反映されます（同じPCまたは同一Wi-Fi内で接続可能）。';
+        }
+        if (dom.shareRealtimeCta) {
+          dom.shareRealtimeCta.classList.remove('is-hidden');
+          if (dom.shareRealtimeCtaText) {
+            dom.shareRealtimeCtaText.textContent = '別のWi-Fiや参加者のスマホ（4G/5G回線）から閲覧する場合は「⚡ リアルタイム共有を開始」を押してください。';
+          }
+          if (dom.btnStartRealtimeFromShare) dom.btnStartRealtimeFromShare.classList.remove('is-hidden');
+          if (dom.btnOpenSessionFromShare) dom.btnOpenSessionFromShare.classList.remove('is-hidden');
+        }
+        if (dom.shareUrlNote) {
+          dom.shareUrlNote.textContent = '※ ローカル確認用です。他人に配る場合は上の「公開URL」を選び共有開始してください。';
+        }
+        updateQrPreview(finalUrl, 'ローカルLIVE確認QR');
+        setPreviewHref(finalUrl);
+        return;
+      }
+
+      // クラウドセッション未開始（設定不要・1クリック開始可能）
+      if (seq !== shareGenerationSeq) return;
+      dom.inputShareUrl.value = '';
+      if (dom.shareModeBadge) {
+        dom.shareModeBadge.textContent = 'READY // NO SETUP';
+        dom.shareModeBadge.className = 'share-mode-badge is-live';
+      }
+      if (dom.shareModeDesc) {
+        dom.shareModeDesc.textContent = '設定・アカウント登録不要！下のボタンを押すだけで別Wi-Fiやスマホ4G/5Gから見られるリアルタイムURL＆QRを発行します。';
+      }
+      if (dom.shareRealtimeCta) dom.shareRealtimeCta.classList.remove('is-hidden');
+      if (dom.shareRealtimeCtaText) {
+        dom.shareRealtimeCtaText.textContent = '「⚡ リアルタイム共有を開始してURL・QRを発行」を押すと、インターネット越しのライブ共有がすぐ始まります。';
+      }
+      if (dom.btnStartRealtimeFromShare) dom.btnStartRealtimeFromShare.classList.remove('is-hidden');
+      if (dom.btnOpenSessionFromShare) dom.btnOpenSessionFromShare.classList.remove('is-hidden');
+      if (dom.shareUrlNote) {
+        dom.shareUrlNote.textContent = 'ボタンを押してリアルタイム共有を開始すると、ここにURLとQRコードが表示されます。';
+      }
+      updateQrPreview('', '開始待ち');
+      setPreviewHref('');
+      return;
+    }
+
+    // スナップショットURLモード
+    if (dom.shareRealtimeCta) dom.shareRealtimeCta.classList.add('is-hidden');
+    const url = await buildViewerUrl(state, { tab: selectedTab, usePublicBase });
+    const previewUrl = isLocalEnv && usePublicBase
+      ? await buildViewerUrl(state, { tab: selectedTab, usePublicBase: false })
+      : url;
     if (seq !== shareGenerationSeq) return;
     dom.inputShareUrl.value = url;
-    if (dom.linkPreviewViewer) dom.linkPreviewViewer.href = url;
-    if (dom.shareUrlNote) {
-      dom.shareUrlNote.textContent = `URL長: ${url.length.toLocaleString()}文字 ／ ドラフト変更や試合結果を更新した後は、再コピーして共有してください。`;
+    if (dom.shareModeBadge) {
+      dom.shareModeBadge.textContent = 'SNAPSHOT';
+      dom.shareModeBadge.className = 'share-mode-badge';
     }
+    if (dom.shareModeDesc) {
+      dom.shareModeDesc.textContent = '通信不要。現在のチーム構成・トナメ結果・フリー台情報をURL自体に埋め込んで共有します。';
+    }
+    if (dom.shareUrlNote) {
+      dom.shareUrlNote.textContent = `URL長: ${url.length.toLocaleString()}文字 ／ 試合結果を更新した後は再コピーするか、リアルタイム共有をご利用ください。`;
+    }
+    updateQrPreview(url, usePublicBase ? 'スナップショットQR (公開URL)' : 'スナップショットQR (ローカル)');
+    setPreviewHref(previewUrl);
   };
 
   const openShareModal = async (preferredTab = null) => {
@@ -1899,11 +2333,24 @@ async function initApp() {
     } else if (teamsRadio) {
       teamsRadio.checked = true;
     }
+
+    const realtimeRadio = document.querySelector('input[name="share-mode"][value="realtime"]');
+    if (realtimeRadio) {
+      realtimeRadio.checked = true;
+    }
+
     if (dom.inputShareUrl) dom.inputShareUrl.value = '生成中...';
     dom.modalShareViewer.classList.add('is-active');
     dom.modalShareViewer.setAttribute('aria-hidden', 'false');
     await refreshShareModalUrl();
-    setTimeout(() => dom.btnCopyShareUrl?.focus(), 50);
+    setTimeout(() => {
+      const info = sessionSync.getInfo();
+      if (info.sessionId) {
+        dom.btnCopyShareUrl?.focus();
+      } else {
+        dom.btnStartRealtimeFromShare?.focus();
+      }
+    }, 50);
   };
 
   const closeShareModal = () => {
@@ -1918,27 +2365,73 @@ async function initApp() {
   if (dom.btnShareViewer) {
     dom.btnShareViewer.addEventListener('click', () => openShareModal());
   }
-  if (dom.btnShareViewerTournament) {
-    dom.btnShareViewerTournament.addEventListener('click', async () => {
-      const state = store.getState();
-      if (!state.teams || state.teams.length === 0) {
-        showToast('共有できるチームデータがまだありません');
-        return;
-      }
-      const url = await buildViewerUrl(state, { tab: state.tournament ? 'tournament' : 'teams' });
+  if (dom.btnCloseShareViewer) dom.btnCloseShareViewer.addEventListener('click', closeShareModal);
+  if (dom.btnCancelShareViewer) dom.btnCancelShareViewer.addEventListener('click', closeShareModal);
+  document.querySelectorAll('input[name="share-mode"]').forEach((radio) => {
+    radio.addEventListener('change', () => { void refreshShareModalUrl(); });
+  });
+  document.querySelectorAll('input[name="share-initial-tab"]').forEach((radio) => {
+    radio.addEventListener('change', () => { void refreshShareModalUrl(); });
+  });
+  document.querySelectorAll('input[name="share-host-target"]').forEach((radio) => {
+    radio.addEventListener('change', () => { void refreshShareModalUrl(); });
+  });
+  if (dom.btnStartRealtimeFromShare) {
+    dom.btnStartRealtimeFromShare.addEventListener('click', async () => {
+      dom.btnStartRealtimeFromShare.disabled = true;
       try {
-        await navigator.clipboard.writeText(url);
-        showToast('参加者用の閲覧URL（トーナメント表）をコピーしました！', 3200);
-      } catch {
-        await openShareModal('tournament');
+        lastRemoteActiveView = null;
+        const current = store.getState();
+        current.activeView = activeView;
+        const res = await sessionSync.createSession({
+          title: `大会ライブ (${new Date().toLocaleDateString('ja-JP')})`,
+          initialState: current,
+          store,
+        });
+        if (!res.ok) {
+          showToast(res.message || 'セッション開始に失敗しました', 3600);
+          return;
+        }
+        lastRemoteActiveView = current.activeView;
+        await refreshShareModalUrl();
+        showToast('📡 リアルタイム共有を開始しました！（別Wi-Fi・スマホ4G/5G対応）', 3200);
+      } finally {
+        dom.btnStartRealtimeFromShare.disabled = false;
       }
     });
   }
-  if (dom.btnCloseShareViewer) dom.btnCloseShareViewer.addEventListener('click', closeShareModal);
-  if (dom.btnCancelShareViewer) dom.btnCancelShareViewer.addEventListener('click', closeShareModal);
-  document.querySelectorAll('input[name="share-initial-tab"]').forEach((radio) => {
-    radio.addEventListener('change', refreshShareModalUrl);
-  });
+  if (dom.btnOpenSessionFromShare) {
+    dom.btnOpenSessionFromShare.addEventListener('click', () => {
+      closeShareModal();
+      openSessionModal();
+    });
+  }
+  if (dom.btnZoomShareQr) {
+    dom.btnZoomShareQr.addEventListener('click', () => {
+      if (!currentShareUrl) return;
+      openQrZoomModal(currentShareUrl, dom.shareModeDesc?.textContent || 'スマートフォンのカメラで読み取ってください');
+    });
+  }
+  if (dom.btnDownloadShareQr) {
+    dom.btnDownloadShareQr.addEventListener('click', () => downloadQrImage(currentShareUrl));
+  }
+  if (dom.btnCloseQrZoom) dom.btnCloseQrZoom.addEventListener('click', closeQrZoomModal);
+  if (dom.btnFooterCloseQrZoom) dom.btnFooterCloseQrZoom.addEventListener('click', closeQrZoomModal);
+  if (dom.btnDownloadZoomQr) {
+    dom.btnDownloadZoomQr.addEventListener('click', () => downloadQrImage(dom.qrZoomUrl?.value || currentShareUrl));
+  }
+  if (dom.btnCopyZoomQrUrl) {
+    dom.btnCopyZoomQrUrl.addEventListener('click', () => {
+      copyTextToClipboard(dom.qrZoomUrl?.value || currentShareUrl, '参加者用の閲覧URLをコピーしました！');
+    });
+  }
+  if (dom.btnSessionShowQr) {
+    dom.btnSessionShowQr.addEventListener('click', () => {
+      const url = dom.inputViewUrl?.value || '';
+      if (!url) return;
+      openQrZoomModal(url, 'リアルタイム同期 閲覧専用QR（スマートフォンのカメラで読み取ってください）');
+    });
+  }
   if (dom.inputShareUrl) {
     dom.inputShareUrl.addEventListener('click', () => dom.inputShareUrl.select());
   }
@@ -1946,13 +2439,7 @@ async function initApp() {
     dom.btnCopyShareUrl.addEventListener('click', async () => {
       const url = dom.inputShareUrl?.value || '';
       if (!url || url === '生成中...') return;
-      try {
-        await navigator.clipboard.writeText(url);
-        showToast('参加者用の閲覧URLをコピーしました！', 3000);
-      } catch {
-        dom.inputShareUrl.select();
-        prompt('参加者へ配布する閲覧専用URL:', url);
-      }
+      await copyTextToClipboard(url, '参加者用の閲覧URLをコピーしました！');
     });
   }
   dom.playerForm.addEventListener('submit', handlePlayerSubmit);
@@ -2233,6 +2720,7 @@ async function initApp() {
   window.addEventListener('keydown', (e) => {
     if (isModalOpen()) {
       if (e.key === 'Escape') {
+        if (dom.modalQrZoom?.classList.contains('is-active')) { closeQrZoomModal(); return; }
         if (dom.modalParticipants.classList.contains('is-active')) closeParticipantsModal();
         if (dom.modalStations?.classList.contains('is-active')) closeStationsModal();
         if (dom.modalShareViewer && dom.modalShareViewer.classList.contains('is-active')) closeShareModal();

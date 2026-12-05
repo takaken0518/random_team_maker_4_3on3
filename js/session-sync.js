@@ -1,12 +1,24 @@
 /**
- * session-sync.js - Firebase Realtime Database を使ったセッション共有・リアルタイム同期
+ * session-sync.js - セッション共有・リアルタイム同期（標準リレー / オプションFirebase対応）
  *
+ * - 設定・アカウント不要の標準クラウド中継（MQTT over WSS）により、別Wi-Fiやスマホ4G/5G越しでも即座に共有可能
+ * - Firebase 設定がある場合は Firebase Realtime Database バックエンドも利用可能
  * - 同一URL (?session=<id>) で複数人がチーム振り分け・トーナメント進行・表示タブをライブ閲覧可能
  * - 閲覧用URL (?session=<id>) と運営用URL (?session=<id>&edit=<key>) を分離
  * - URLバーの &edit=<key> は読み込み直後に localStorage へ退避して URL から自動消去（配信映り込み防止）
  */
 
-import { getFirebaseConfig, isFirebaseConfigured } from './firebase-config.js';
+import {
+  getFirebaseConfig,
+  isFirebaseConfigured,
+  encodeDbParam,
+  isLocalOrPrivateHost,
+  resolvePublicBaseUrl,
+} from './firebase-config.js';
+import {
+  publishRelayTopic,
+  subscribeRelayTopic,
+} from './mqtt-relay.js';
 import { normalizeState } from './state.js';
 
 export const SESSION_KEYS_STORAGE = 'smash_3on3_session_keys_v1';
@@ -16,9 +28,90 @@ const FIREBASE_SDK_VERSION = '11.6.0';
 const SESSION_ID_REGEX = /^[a-zA-Z0-9_-]{4,48}$/;
 const SESSION_ID_CHARS = 'abcdefghjkmnpqrstuvwxyz23456789';
 const EDIT_KEY_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+const RELAY_TOPIC_PREFIX = 'fof-smash-3on3/v1/sessions';
 const MAX_HISTORY_CLOUD = 30;
 const MAX_RECENT_SESSIONS = 15;
 const PUSH_DEBOUNCE_MS = 250;
+
+function getRelayTopic(sessionId) {
+  return `${RELAY_TOPIC_PREFIX}/${sessionId}/public`;
+}
+
+/**
+ * 純JS SHA-256 フォールバック（非HTTPSのLAN IP等で crypto.subtle が使えない環境向け）
+ */
+function sha256FallbackHex(str) {
+  const bytes = new TextEncoder().encode(String(str ?? ''));
+  const words = [];
+  for (let i = 0; i < bytes.length; i++) {
+    words[i >> 2] = (words[i >> 2] || 0) | (bytes[i] << (24 - (i % 4) * 8));
+  }
+  const bitLen = bytes.length * 8;
+  words[bitLen >> 5] = (words[bitLen >> 5] || 0) | (0x80 << (24 - (bitLen % 32)));
+  words[(((bitLen + 64) >> 9) << 4) + 15] = bitLen;
+
+  const K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+  const H = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ];
+  const rotr = (n, x) => (x >>> n) | (x << (32 - n));
+  const W = new Array(64);
+
+  for (let i = 0; i < words.length; i += 16) {
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let t = 0; t < 64; t++) {
+      if (t < 16) {
+        W[t] = words[i + t] || 0;
+      } else {
+        const s0 = rotr(7, W[t - 15]) ^ rotr(18, W[t - 15]) ^ (W[t - 15] >>> 3);
+        const s1 = rotr(17, W[t - 2]) ^ rotr(19, W[t - 2]) ^ (W[t - 2] >>> 10);
+        W[t] = (W[t - 16] + s0 + W[t - 7] + s1) | 0;
+      }
+      const S1 = rotr(6, e) ^ rotr(11, e) ^ rotr(25, e);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + K[t] + W[t]) | 0;
+      const S0 = rotr(2, a) ^ rotr(13, a) ^ rotr(22, a);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) | 0;
+
+      h = g; g = f; f = e; e = (d + temp1) | 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) | 0;
+    }
+    H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0;
+    H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+    H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0;
+    H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+  }
+
+  return H.map(v => (v >>> 0).toString(16).padStart(8, '0')).join('');
+}
+
+async function sha256Hex(str) {
+  const subtle = typeof globalThis !== 'undefined' ? globalThis.crypto?.subtle : null;
+  if (subtle && typeof subtle.digest === 'function') {
+    try {
+      const digest = await subtle.digest('SHA-256', new TextEncoder().encode(String(str ?? '')));
+      return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+    } catch {
+      // フォールバックへ
+    }
+  }
+  return sha256FallbackHex(str);
+}
+
+async function computeEditKeyHash(sessionId, editKey) {
+  return sha256Hex(`fof-3on3:${sessionId}:${editKey}`);
+}
 
 let sdkPromise = null;
 
@@ -58,10 +151,10 @@ export function isValidSessionId(id) {
 }
 
 /**
- * ランダムなセッションID（10文字）を生成
+ * ランダムなセッションID（12文字）を生成
  */
 export function generateSessionId() {
-  return randomString(10, SESSION_ID_CHARS);
+  return randomString(12, SESSION_ID_CHARS);
 }
 
 /**
@@ -116,26 +209,53 @@ export function sanitizeStateForCloud(state) {
 
 /**
  * 閲覧用・運営用・OBS用の各種URLを組み立てる
+ * ローカル環境 (localhost 等) から共有する場合は既定で公開URL（別Wi-Fi・スマホ4G/5G対応）を使用する
  * @param {string} baseHref
  * @param {string} sessionId
  * @param {string|null} editKey
+ * @param {{ usePublicBase?: boolean }} [options]
  */
-export function buildSessionUrls(baseHref, sessionId, editKey = null) {
-  const base = new URL(baseHref);
-  // bracket.html / team.html から呼ばれた場合でも閲覧/編集URLはメイン画面を指すように調整
+export function buildSessionUrls(baseHref, sessionId, editKey = null, { usePublicBase = true } = {}) {
+  const isLocalHost = isLocalOrPrivateHost(baseHref);
+  const resolvedBaseHref = usePublicBase ? resolvePublicBaseUrl(baseHref) : baseHref;
+  const base = new URL(resolvedBaseHref);
+  // bracket.html / team.html / view.html から呼ばれた場合でも基準URLをルートindexに揃える
   const mainUrl = new URL(base.toString());
-  if (/\/(bracket|team)\.html$/i.test(mainUrl.pathname)) {
-    mainUrl.pathname = mainUrl.pathname.replace(/\/(bracket|team)\.html$/i, '/index.html');
+  if (/\/(bracket|team|view)\.html$/i.test(mainUrl.pathname)) {
+    mainUrl.pathname = mainUrl.pathname.replace(/\/(bracket|team|view)\.html$/i, '/index.html');
   }
   mainUrl.search = '';
   mainUrl.hash = '';
-  mainUrl.searchParams.set('session', sessionId);
-  const viewUrl = mainUrl.toString();
+
+  const fb = getFirebaseConfig();
+  const dbParam = (fb.source === 'localStorage' || fb.source === 'url') && fb.config?.databaseURL
+    ? encodeDbParam(fb.config.databaseURL)
+    : '';
+
+  const indexView = new URL(mainUrl.toString());
+  indexView.searchParams.set('session', sessionId);
+  if (dbParam) indexView.searchParams.set('db', dbParam);
+  const indexViewUrl = indexView.toString();
+
+  const participantView = new URL('view.html', mainUrl);
+  participantView.search = '';
+  participantView.searchParams.set('session', sessionId);
+  if (dbParam) participantView.searchParams.set('db', dbParam);
+  const viewUrl = participantView.toString();
+
+  const localBase = new URL(baseHref);
+  const localParticipant = new URL('view.html', localBase);
+  localParticipant.search = '';
+  localParticipant.searchParams.set('session', sessionId);
+  if (dbParam) localParticipant.searchParams.set('db', dbParam);
+  const localParticipantViewUrl = localParticipant.toString();
 
   let editUrl = null;
   if (editKey) {
     const edit = new URL(mainUrl.toString());
+    edit.searchParams.set('session', sessionId);
     edit.searchParams.set('edit', editKey);
+    if (dbParam) edit.searchParams.set('db', dbParam);
     editUrl = edit.toString();
   }
 
@@ -143,15 +263,21 @@ export function buildSessionUrls(baseHref, sessionId, editKey = null) {
   obsBracket.search = '';
   obsBracket.searchParams.set('session', sessionId);
   obsBracket.searchParams.set('hud', '0');
+  if (dbParam) obsBracket.searchParams.set('db', dbParam);
 
   const obsTeam = new URL('team.html', mainUrl);
   obsTeam.search = '';
   obsTeam.searchParams.set('session', sessionId);
   obsTeam.searchParams.set('team', 'A');
   obsTeam.searchParams.set('hud', '0');
+  if (dbParam) obsTeam.searchParams.set('db', dbParam);
 
   return {
     viewUrl,
+    participantViewUrl: viewUrl,
+    localParticipantViewUrl,
+    isLocalHost,
+    indexViewUrl,
     editUrl,
     obsBracketUrl: obsBracket.toString(),
     obsTeamUrl: obsTeam.toString(),
@@ -227,11 +353,13 @@ export function removeRecentSession(sessionId) {
 
 class SessionSyncManager {
   constructor() {
-    this.status = 'local'; // 'local' | 'connecting' | 'synced' | 'saving' | 'error' | 'unconfigured'
+    this.status = 'local'; // 'local' | 'connecting' | 'synced' | 'saving' | 'error'
     this.mode = 'local';   // 'local' | 'organizer' | 'viewer'
     this.sessionId = null;
     this.title = '';
     this.editKey = null;
+    this.expectedEditKeyHash = null;
+    this.lockedKeyHash = null;
     this.lastSyncedAt = null;
     this.errorMessage = null;
 
@@ -242,6 +370,7 @@ class SessionSyncManager {
     this.pushTimer = null;
     this.pendingState = null;
     this.lastWriteId = null;
+    this.lastAppliedWriteId = null;
     this.ownWriteIds = new Set();
     this.lastSentJson = null;
     this.lastSentTitle = null;
@@ -251,6 +380,10 @@ class SessionSyncManager {
     this.onRemoteStateCb = null;
     this.onPermissionDeniedCb = null;
     this.unloadHooked = false;
+  }
+
+  getBackend() {
+    return isFirebaseConfigured() ? 'firebase' : 'relay';
   }
 
   canEdit() {
@@ -271,6 +404,7 @@ class SessionSyncManager {
       lastSyncedAt: this.lastSyncedAt,
       errorMessage: this.errorMessage,
       configured: isFirebaseConfigured(),
+      backend: this.getBackend(),
     };
   }
 
@@ -367,18 +501,114 @@ class SessionSyncManager {
     this.sessionId = sessionParam;
     const savedKey = getSavedSessionEditKey(sessionParam);
     this.editKey = savedKey || null;
+    this.lockedKeyHash = null;
+    this.expectedEditKeyHash = this.editKey ? await computeEditKeyHash(sessionParam, this.editKey) : null;
     this.mode = this.editKey ? 'organizer' : 'viewer';
     this.errorMessage = null;
 
-    if (!isFirebaseConfigured()) {
-      this.status = 'unconfigured';
-      this.errorMessage = 'Firebase が未設定のため、共有セッションに接続できません。';
-      this.notifyStatus();
-      return { active: true, unconfigured: true };
-    }
-
     await this.attachListener(sessionParam);
     return { active: true };
+  }
+
+  applyIncomingPublicPayload(sessionId, val, { checkKeyHash = false } = {}) {
+    if (!val || typeof val !== 'object') return;
+
+    if (checkKeyHash) {
+      const incomingHash = typeof val.keyHash === 'string' && val.keyHash ? val.keyHash : null;
+      if (!this.lockedKeyHash && incomingHash) {
+        this.lockedKeyHash = incomingHash;
+      }
+      if (this.lockedKeyHash && incomingHash && incomingHash !== this.lockedKeyHash) {
+        return;
+      }
+      if (
+        this.mode === 'organizer'
+        && this.lockedKeyHash
+        && this.expectedEditKeyHash
+        && this.expectedEditKeyHash !== this.lockedKeyHash
+      ) {
+        removeSessionEditKey(sessionId);
+        this.editKey = null;
+        this.expectedEditKeyHash = null;
+        this.mode = 'viewer';
+        this.errorMessage = '編集キーが一致しないため閲覧専用モードに切り替えました。';
+        this.notifyStatus();
+        if (this.onPermissionDeniedCb) this.onPermissionDeniedCb();
+      }
+    }
+
+    // 冗長ブローカー等からの同一・過去メッセージ重複適用を防止
+    if (val.writeId && val.writeId === this.lastAppliedWriteId) {
+      if (this.status !== 'synced') {
+        this.status = 'synced';
+        this.notifyStatus();
+      }
+      return;
+    }
+    if (
+      this.lastAppliedWriteId !== null
+      && typeof val.updatedAt === 'number'
+      && typeof this.lastSyncedAt === 'number'
+      && val.updatedAt < this.lastSyncedAt
+    ) {
+      return;
+    }
+
+    this.lastWriteId = val.writeId || null;
+    if (val.writeId) this.lastAppliedWriteId = val.writeId;
+    this.title = typeof val.title === 'string' ? val.title : '';
+    this.lastSyncedAt = val.updatedAt || Date.now();
+    this.errorMessage = null;
+
+    recordRecentSession({
+      sessionId,
+      title: this.title || sessionId,
+      hasEditKey: this.mode === 'organizer',
+    });
+
+    const isInitial = this.isFirstSnapshot;
+    this.isFirstSnapshot = false;
+
+    // 自分が送信した直後のエコーバックなら再描画ループをスキップ
+    if (!isInitial && val.writeId && this.ownWriteIds.has(val.writeId)) {
+      this.ownWriteIds.delete(val.writeId);
+      this.status = 'synced';
+      this.notifyStatus();
+      return;
+    }
+
+    let parsedState = null;
+    try {
+      if (typeof val.stateJson === 'string') {
+        parsedState = normalizeState(JSON.parse(val.stateJson));
+      } else if (val.state && typeof val.state === 'object') {
+        parsedState = normalizeState(val.state);
+      }
+    } catch (e) {
+      console.error('Session JSON parse error:', e);
+      this.status = 'error';
+      this.errorMessage = 'セッションデータの読み込みに失敗しました。';
+      this.notifyStatus();
+      return;
+    }
+
+    if (parsedState) {
+      this.lastSentJson = JSON.stringify(sanitizeStateForCloud(parsedState));
+      this.lastSentTitle = this.title;
+      if (this.storeRef) {
+        this.storeRef.applyRemoteState(parsedState);
+      }
+      if (this.onRemoteStateCb) {
+        this.onRemoteStateCb(parsedState, {
+          isInitial,
+          title: this.title,
+          activeView: parsedState.activeView,
+        });
+      }
+    }
+
+    this.status = 'synced';
+    this.notifyStatus();
   }
 
   async attachListener(sessionId) {
@@ -387,6 +617,40 @@ class SessionSyncManager {
     this.errorMessage = null;
     this.isFirstSnapshot = true;
     this.notifyStatus();
+
+    if (this.getBackend() === 'relay') {
+      const topic = getRelayTopic(sessionId);
+      this.unsubscribeDb = subscribeRelayTopic(topic, {
+        onConnect: () => {
+          if (this.status === 'connecting' && this.lastAppliedWriteId) {
+            this.status = 'synced';
+            this.errorMessage = null;
+            this.notifyStatus();
+          }
+        },
+        onMessage: (payloadText) => {
+          if (!payloadText) return;
+          try {
+            const val = JSON.parse(payloadText);
+            this.applyIncomingPublicPayload(sessionId, val, { checkKeyHash: true });
+          } catch (e) {
+            console.error('Relay JSON parse error:', e);
+          }
+        },
+        onNotFound: () => {
+          if (!this.isFirstSnapshot || this.lastAppliedWriteId) return;
+          this.status = 'error';
+          this.errorMessage = '指定されたセッションが見つかりません。URLをご確認ください。';
+          this.notifyStatus();
+        },
+        onError: (msg) => {
+          this.status = 'error';
+          this.errorMessage = msg || 'リレーサーバーとの接続に失敗しました。';
+          this.notifyStatus();
+        },
+      });
+      return;
+    }
 
     try {
       const { db, dbMod } = await this.ensureFirebaseDb();
@@ -401,62 +665,8 @@ class SessionSyncManager {
             this.notifyStatus();
             return;
           }
-
           const val = snapshot.val() || {};
-          this.lastWriteId = val.writeId || null;
-          this.title = typeof val.title === 'string' ? val.title : '';
-          this.lastSyncedAt = val.updatedAt || Date.now();
-          this.errorMessage = null;
-
-          recordRecentSession({
-            sessionId,
-            title: this.title || sessionId,
-            hasEditKey: this.mode === 'organizer',
-          });
-
-          const isInitial = this.isFirstSnapshot;
-          this.isFirstSnapshot = false;
-
-          // 自分が送信した直後のエコーバックなら再描画ループをスキップ
-          if (!isInitial && val.writeId && this.ownWriteIds.has(val.writeId)) {
-            this.ownWriteIds.delete(val.writeId);
-            this.status = 'synced';
-            this.notifyStatus();
-            return;
-          }
-
-          let parsedState = null;
-          try {
-            if (typeof val.stateJson === 'string') {
-              parsedState = normalizeState(JSON.parse(val.stateJson));
-            } else if (val.state && typeof val.state === 'object') {
-              parsedState = normalizeState(val.state);
-            }
-          } catch (e) {
-            console.error('Session JSON parse error:', e);
-            this.status = 'error';
-            this.errorMessage = 'セッションデータの読み込みに失敗しました。';
-            this.notifyStatus();
-            return;
-          }
-
-          if (parsedState) {
-            this.lastSentJson = JSON.stringify(sanitizeStateForCloud(parsedState));
-            this.lastSentTitle = this.title;
-            if (this.storeRef) {
-              this.storeRef.applyRemoteState(parsedState);
-            }
-            if (this.onRemoteStateCb) {
-              this.onRemoteStateCb(parsedState, {
-                isInitial,
-                title: this.title,
-                activeView: parsedState.activeView,
-              });
-            }
-          }
-
-          this.status = 'synced';
-          this.notifyStatus();
+          this.applyIncomingPublicPayload(sessionId, val, { checkKeyHash: false });
         },
         (err) => {
           console.error('Firebase onValue error:', err);
@@ -467,10 +677,8 @@ class SessionSyncManager {
       );
     } catch (err) {
       console.error('Firebase init error:', err);
-      this.status = err?.message === 'FIREBASE_UNCONFIGURED' ? 'unconfigured' : 'error';
-      this.errorMessage = err?.message === 'FIREBASE_UNCONFIGURED'
-        ? 'Firebase が未設定です。'
-        : `Firebase 接続に失敗しました: ${err?.message || err}`;
+      this.status = 'error';
+      this.errorMessage = `Firebase 接続に失敗しました: ${err?.message || err}`;
       this.notifyStatus();
     }
   }
@@ -490,10 +698,6 @@ class SessionSyncManager {
    * 現在の状態から新しい共有セッションを作成する
    */
   async createSession({ title = '', customEditKey = '', initialState, store }) {
-    if (!isFirebaseConfigured()) {
-      return { ok: false, message: 'Firebase が未設定です。先に接続設定を行ってください。' };
-    }
-
     const trimmedKey = String(customEditKey ?? '').trim();
     if (trimmedKey && trimmedKey.length < 8) {
       return { ok: false, message: '編集キーは8文字以上で入力してください（空欄で自動生成）。' };
@@ -506,35 +710,49 @@ class SessionSyncManager {
     const targetStore = store || this.storeRef;
     const sanitized = sanitizeStateForCloud(initialState || targetStore?.getState());
     const stateJson = JSON.stringify(sanitized);
+    const now = Date.now();
+    const backend = this.getBackend();
 
     this.status = 'saving';
     this.notifyStatus();
 
     try {
-      const { db, dbMod } = await this.ensureFirebaseDb();
-      const sessionRef = dbMod.ref(db, `sessions/${sessionId}`);
-
       this.ownWriteIds.add(writeId);
-      await dbMod.update(sessionRef, {
-        public: {
-          schemaVersion: 1,
-          writeId,
-          title: cleanTitle,
-          activeView: sanitized.activeView,
-          updatedAt: Date.now(),
-          stateJson,
-        },
-        'secret/key': editKey,
-      });
+      const publicPayload = {
+        schemaVersion: 1,
+        writeId,
+        title: cleanTitle,
+        activeView: sanitized.activeView,
+        updatedAt: now,
+        stateJson,
+      };
+
+      if (backend === 'relay') {
+        const keyHash = await computeEditKeyHash(sessionId, editKey);
+        publicPayload.keyHash = keyHash;
+        await publishRelayTopic(getRelayTopic(sessionId), JSON.stringify(publicPayload), { retain: true });
+        this.lockedKeyHash = keyHash;
+        this.expectedEditKeyHash = keyHash;
+      } else {
+        const { db, dbMod } = await this.ensureFirebaseDb();
+        const sessionRef = dbMod.ref(db, `sessions/${sessionId}`);
+        await dbMod.update(sessionRef, {
+          public: publicPayload,
+          'secret/key': editKey,
+        });
+        this.lockedKeyHash = null;
+        this.expectedEditKeyHash = null;
+      }
 
       this.sessionId = sessionId;
       this.editKey = editKey;
       this.mode = 'organizer';
       this.title = cleanTitle;
       this.lastWriteId = writeId;
+      this.lastAppliedWriteId = writeId;
       this.lastSentJson = stateJson;
       this.lastSentTitle = cleanTitle;
-      this.lastSyncedAt = Date.now();
+      this.lastSyncedAt = now;
       this.errorMessage = null;
 
       saveSessionEditKey(sessionId, editKey, cleanTitle);
@@ -554,6 +772,10 @@ class SessionSyncManager {
       }
 
       await this.attachListener(sessionId);
+      if (backend === 'relay') {
+        this.status = 'synced';
+        this.notifyStatus();
+      }
 
       const urls = typeof window !== 'undefined'
         ? buildSessionUrls(window.location.href, sessionId, editKey)
@@ -575,7 +797,6 @@ class SessionSyncManager {
    */
   schedulePush(state, { immediate = false } = {}) {
     if (this.mode !== 'organizer' || !this.sessionId || !this.editKey) return;
-    if (!isFirebaseConfigured()) return;
 
     this.pendingState = state;
     if (this.pushTimer) {
@@ -610,30 +831,46 @@ class SessionSyncManager {
       writeId = `${writeId}x`;
     }
 
+    const now = Date.now();
+    const backend = this.getBackend();
+
     this.status = 'saving';
     this.notifyStatus();
 
     try {
-      const { db, dbMod } = await this.ensureFirebaseDb();
-      const sessionRef = dbMod.ref(db, `sessions/${this.sessionId}`);
-
       this.ownWriteIds.add(writeId);
-      await dbMod.update(sessionRef, {
-        public: {
-          schemaVersion: 1,
-          writeId,
-          title: this.title,
-          activeView: sanitized.activeView,
-          updatedAt: Date.now(),
-          stateJson,
-        },
-        'secret/proof': `${this.editKey}:${writeId}`,
-      });
+      const publicPayload = {
+        schemaVersion: 1,
+        writeId,
+        title: this.title,
+        activeView: sanitized.activeView,
+        updatedAt: now,
+        stateJson,
+      };
+
+      if (backend === 'relay') {
+        const keyHash = this.expectedEditKeyHash || await computeEditKeyHash(this.sessionId, this.editKey);
+        if (this.lockedKeyHash && keyHash !== this.lockedKeyHash) {
+          throw new Error('PERMISSION_DENIED');
+        }
+        this.expectedEditKeyHash = keyHash;
+        if (!this.lockedKeyHash) this.lockedKeyHash = keyHash;
+        publicPayload.keyHash = keyHash;
+        await publishRelayTopic(getRelayTopic(this.sessionId), JSON.stringify(publicPayload), { retain: true });
+      } else {
+        const { db, dbMod } = await this.ensureFirebaseDb();
+        const sessionRef = dbMod.ref(db, `sessions/${this.sessionId}`);
+        await dbMod.update(sessionRef, {
+          public: publicPayload,
+          'secret/proof': `${this.editKey}:${writeId}`,
+        });
+      }
 
       this.lastWriteId = writeId;
+      this.lastAppliedWriteId = writeId;
       this.lastSentJson = stateJson;
       this.lastSentTitle = this.title;
-      this.lastSyncedAt = Date.now();
+      this.lastSyncedAt = now;
       this.errorMessage = null;
       this.status = 'synced';
       this.notifyStatus();
@@ -645,6 +882,7 @@ class SessionSyncManager {
       if (/PERMISSION_DENIED/i.test(msg)) {
         removeSessionEditKey(this.sessionId);
         this.editKey = null;
+        this.expectedEditKeyHash = null;
         this.mode = 'viewer';
         this.status = 'synced';
         this.errorMessage = '編集キーが無効になったため閲覧専用モードに切り替えました。';
@@ -676,30 +914,46 @@ class SessionSyncManager {
 
     const sanitized = sanitizeStateForCloud(currentState || this.storeRef?.getState());
     const stateJson = JSON.stringify(sanitized);
+    const now = Date.now();
+    const backend = this.getBackend();
 
     try {
-      const { db, dbMod } = await this.ensureFirebaseDb();
-      const sessionRef = dbMod.ref(db, `sessions/${this.sessionId}`);
-
       this.ownWriteIds.add(writeId);
-      await dbMod.update(sessionRef, {
-        public: {
-          schemaVersion: 1,
-          writeId,
-          title: this.title,
-          activeView: sanitized.activeView,
-          updatedAt: Date.now(),
-          stateJson,
-        },
-        'secret/proof': `${trimmed}:${writeId}`,
-      });
+      const publicPayload = {
+        schemaVersion: 1,
+        writeId,
+        title: this.title,
+        activeView: sanitized.activeView,
+        updatedAt: now,
+        stateJson,
+      };
+
+      if (backend === 'relay') {
+        const candidateHash = await computeEditKeyHash(this.sessionId, trimmed);
+        if (this.lockedKeyHash && candidateHash !== this.lockedKeyHash) {
+          this.ownWriteIds.delete(writeId);
+          return { ok: false, message: '編集キーが一致しません。' };
+        }
+        publicPayload.keyHash = candidateHash;
+        await publishRelayTopic(getRelayTopic(this.sessionId), JSON.stringify(publicPayload), { retain: true });
+        this.lockedKeyHash = candidateHash;
+        this.expectedEditKeyHash = candidateHash;
+      } else {
+        const { db, dbMod } = await this.ensureFirebaseDb();
+        const sessionRef = dbMod.ref(db, `sessions/${this.sessionId}`);
+        await dbMod.update(sessionRef, {
+          public: publicPayload,
+          'secret/proof': `${trimmed}:${writeId}`,
+        });
+      }
 
       this.editKey = trimmed;
       this.mode = 'organizer';
       this.lastWriteId = writeId;
+      this.lastAppliedWriteId = writeId;
       this.lastSentJson = stateJson;
       this.lastSentTitle = this.title;
-      this.lastSyncedAt = Date.now();
+      this.lastSyncedAt = now;
       this.status = 'synced';
       this.errorMessage = null;
 
@@ -742,9 +996,12 @@ class SessionSyncManager {
     this.sessionId = null;
     this.title = '';
     this.editKey = null;
+    this.expectedEditKeyHash = null;
+    this.lockedKeyHash = null;
     this.mode = 'local';
     this.status = 'local';
     this.lastWriteId = null;
+    this.lastAppliedWriteId = null;
     this.lastSentJson = null;
     this.lastSentTitle = null;
     this.lastSyncedAt = null;
@@ -768,3 +1025,141 @@ class SessionSyncManager {
 }
 
 export const sessionSync = new SessionSyncManager();
+
+/**
+ * 参加者閲覧ページ (view.html) 向けに、公開セッションを Store 非依存でリアルタイム購読する
+ * @returns {Promise<() => void>} 購読解除関数
+ */
+export async function watchPublicSession(sessionId, { onState, onError, onConnecting } = {}) {
+  if (!isValidSessionId(sessionId)) {
+    if (onError) onError('無効なセッションID形式です。');
+    return () => {};
+  }
+  const { config } = getFirebaseConfig();
+
+  if (onConnecting) onConnecting();
+
+  // Firebase 未設定時は設定不要のクラウド中継 (MQTT over WSS) でリアルタイム購読
+  if (!config) {
+    let isInitial = true;
+    let lastWriteId = null;
+    let lastUpdatedAt = null;
+    let lockedKeyHash = null;
+    const topic = getRelayTopic(sessionId);
+
+    const unsub = subscribeRelayTopic(topic, {
+      onMessage: (payloadText) => {
+        if (!payloadText) return;
+        let val;
+        try {
+          val = JSON.parse(payloadText);
+        } catch {
+          if (onError) onError('セッションデータの解析に失敗しました。');
+          return;
+        }
+        if (!val || typeof val !== 'object') return;
+
+        const incomingHash = typeof val.keyHash === 'string' && val.keyHash ? val.keyHash : null;
+        if (!lockedKeyHash && incomingHash) {
+          lockedKeyHash = incomingHash;
+        }
+        if (lockedKeyHash && incomingHash && incomingHash !== lockedKeyHash) {
+          return;
+        }
+
+        if (val.writeId && val.writeId === lastWriteId) return;
+        if (
+          lastWriteId !== null
+          && typeof val.updatedAt === 'number'
+          && typeof lastUpdatedAt === 'number'
+          && val.updatedAt < lastUpdatedAt
+        ) {
+          return;
+        }
+
+        let parsedState = null;
+        try {
+          if (typeof val.stateJson === 'string') {
+            parsedState = normalizeState(JSON.parse(val.stateJson));
+          } else if (val.state && typeof val.state === 'object') {
+            parsedState = normalizeState(val.state);
+          }
+        } catch {
+          if (onError) onError('セッションデータの解析に失敗しました。');
+          return;
+        }
+
+        if (parsedState && onState) {
+          lastWriteId = val.writeId || null;
+          lastUpdatedAt = val.updatedAt || Date.now();
+          onState(parsedState, {
+            isInitial,
+            title: typeof val.title === 'string' ? val.title : '',
+            updatedAt: lastUpdatedAt,
+          });
+          isInitial = false;
+        }
+      },
+      onNotFound: () => {
+        if (isInitial && onError) {
+          onError('指定されたセッションが見つかりません。');
+        }
+      },
+      onError: (msg) => {
+        if (onError) onError(msg || 'リアルタイム接続エラーが発生しました。');
+      },
+    });
+
+    return () => {
+      try { unsub(); } catch {}
+    };
+  }
+  try {
+    const { appMod, dbMod } = await loadFirebaseSdk();
+    const appName = `smash-3on3-view-${config.databaseURL}`;
+    const existing = appMod.getApps().find(a => a.name === appName);
+    const app = existing || appMod.initializeApp(config, appName);
+    const db = dbMod.getDatabase(app, config.databaseURL);
+    const publicRef = dbMod.ref(db, `sessions/${sessionId}/public`);
+
+    let isInitial = true;
+    const unsub = dbMod.onValue(
+      publicRef,
+      (snapshot) => {
+        if (!snapshot.exists()) {
+          if (onError) onError('指定されたセッションが見つかりません。');
+          return;
+        }
+        const val = snapshot.val() || {};
+        let parsedState = null;
+        try {
+          if (typeof val.stateJson === 'string') {
+            parsedState = normalizeState(JSON.parse(val.stateJson));
+          } else if (val.state && typeof val.state === 'object') {
+            parsedState = normalizeState(val.state);
+          }
+        } catch {
+          if (onError) onError('セッションデータの解析に失敗しました。');
+          return;
+        }
+        if (parsedState && onState) {
+          onState(parsedState, {
+            isInitial,
+            title: typeof val.title === 'string' ? val.title : '',
+            updatedAt: val.updatedAt || Date.now(),
+          });
+        }
+        isInitial = false;
+      },
+      (err) => {
+        if (onError) onError(`リアルタイム接続エラー: ${err?.message || 'データベースにアクセスできません'}`);
+      }
+    );
+    return () => {
+      try { unsub(); } catch {}
+    };
+  } catch (err) {
+    if (onError) onError(`Firebase 接続に失敗しました: ${err?.message || err}`);
+    return () => {};
+  }
+}

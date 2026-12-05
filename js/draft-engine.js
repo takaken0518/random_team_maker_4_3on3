@@ -165,6 +165,91 @@ export function undoStep() {
 }
 
 /**
+ * チーム枠へ一括ランダム振り分け（未抽選枠のみ、または全枠再シャッフル）
+ * @param {{ reshuffleAll?: boolean }} [options]
+ * @returns {{ assignedSlots: Array<{ teamIndex: number, slotIndex: number }>, totalAssigned: number, draftCompleted: boolean } | null}
+ */
+export function quickAssignTeams({ reshuffleAll = false } = {}) {
+  const state = store.getState();
+  if (state.isSpinning) return null;
+  if (!Array.isArray(state.players) || state.players.length === 0) return null;
+  if (!Array.isArray(state.teams) || state.teams.length === 0) return null;
+  if (!Array.isArray(state.draftQueue) || state.draftQueue.length === 0) return null;
+
+  const isComplete = state.currentStepIndex >= state.draftQueue.length;
+  const shouldReshuffleAll = Boolean(reshuffleAll) || isComplete || state.currentStepIndex === 0;
+
+  store.pushHistory();
+
+  const teams = JSON.parse(JSON.stringify(state.teams));
+  const playerMap = new Map(state.players.map(p => [p.id, p]));
+  const now = Date.now();
+  const assignedSlots = [];
+
+  if (shouldReshuffleAll) {
+    for (const team of teams) {
+      for (const slot of (team.slots || [])) {
+        slot.player = null;
+        delete slot.confirmedAt;
+      }
+    }
+    const pool = [...state.players];
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = secureRandomIndex(i + 1);
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    state.draftQueue.forEach((step, idx) => {
+      const player = pool[idx];
+      const slot = teams[step.teamIndex]?.slots?.[step.slotIndex];
+      if (player && slot) {
+        slot.player = player;
+        slot.confirmedAt = now;
+        assignedSlots.push({ teamIndex: step.teamIndex, slotIndex: step.slotIndex });
+      }
+    });
+
+    store.setState({
+      teams,
+      undrawnPlayerIds: [],
+      currentStepIndex: state.draftQueue.length,
+      tournament: null,
+    });
+  } else {
+    const remainingIds = [...state.undrawnPlayerIds];
+    for (let i = remainingIds.length - 1; i > 0; i--) {
+      const j = secureRandomIndex(i + 1);
+      [remainingIds[i], remainingIds[j]] = [remainingIds[j], remainingIds[i]];
+    }
+
+    let poolCursor = 0;
+    for (let q = state.currentStepIndex; q < state.draftQueue.length; q++) {
+      const step = state.draftQueue[q];
+      const slot = teams[step.teamIndex]?.slots?.[step.slotIndex];
+      if (!slot || slot.player) continue;
+      const pid = remainingIds[poolCursor++];
+      const player = pid ? playerMap.get(pid) : null;
+      if (player) {
+        slot.player = player;
+        slot.confirmedAt = now;
+        assignedSlots.push({ teamIndex: step.teamIndex, slotIndex: step.slotIndex });
+      }
+    }
+
+    store.setState({
+      teams,
+      undrawnPlayerIds: remainingIds.slice(poolCursor),
+      currentStepIndex: state.draftQueue.length,
+    });
+  }
+
+  return {
+    assignedSlots,
+    totalAssigned: assignedSlots.length,
+    draftCompleted: true,
+  };
+}
+
+/**
  * チーム名を後から変更（空文字の場合はデフォルトの TEAM A 等に戻す）
  * @param {number} teamIndex
  * @param {string} newName

@@ -8,6 +8,20 @@ const STATE_VERSION = '2.0.0';
 const CHANNEL_NAME = 'smash_3on3_draft_sync';
 
 /**
+ * 対戦台の種別 ('match' | 'stream' | 'free') を正規化
+ */
+export function normalizeStationKind(rawKind, item = {}) {
+  if (rawKind === 'match' || rawKind === 'stream' || rawKind === 'free') {
+    return rawKind;
+  }
+  const name = String(item?.name ?? '').trim();
+  if (item?.autoAssign === false && name.includes('配信')) {
+    return 'stream';
+  }
+  return 'match';
+}
+
+/**
  * デフォルトの対戦台リストを生成
  */
 export function createDefaultStations(count = 4) {
@@ -15,11 +29,12 @@ export function createDefaultStations(count = 4) {
   return Array.from({ length: n }, (_, i) => ({
     id: `st-${i + 1}`,
     name: `${i + 1}番台`,
+    kind: 'match',
     autoAssign: true,
   }));
 }
 
-function normalizeStationsList(raw) {
+export function normalizeStationsList(raw) {
   if (!Array.isArray(raw)) {
     return createDefaultStations(4);
   }
@@ -34,10 +49,12 @@ function normalizeStationsList(raw) {
       id = `${id}-${idx + 1}`;
     }
     usedIds.add(id);
+    const kind = normalizeStationKind(item.kind, item);
     result.push({
       id,
       name,
-      autoAssign: item.autoAssign !== false,
+      kind,
+      autoAssign: kind === 'free' ? false : item.autoAssign !== false,
     });
   });
   return result;

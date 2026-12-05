@@ -139,9 +139,6 @@
           <a href="bracket.html" target="_blank" rel="noopener" class="btn btn-secondary" id="link-obs-bracket">
             📺 OBS用トーナメント単体ページ
           </a>
-          <button type="button" class="btn btn-accent" id="btn-share-viewer-tournament">
-            <span>🔗 参加者用URLをコピー</span>
-          </button>
           <button type="button" class="btn btn-secondary" id="btn-back-to-draft">
             ← チーム一覧に戻る
           </button>
@@ -154,8 +151,15 @@
             <span class="meta-label">MATCH STATIONS</span>
             <span class="station-summary-badge" id="station-summary-badge">空き 0 / 0台</span>
             <span class="station-waiting-badge is-hidden" id="station-waiting-badge">割当待ち 0試合</span>
+            <span class="station-freeplay-badge is-hidden" id="station-freeplay-badge">🎮 フリー台 0台</span>
           </div>
           <div class="station-panel-actions">
+            <label class="station-stream-select-wrap" title="配信に使用する対戦台を選択します">
+              <span class="station-stream-label">📺 配信台</span>
+              <select id="select-stream-station" class="station-stream-select" aria-label="配信に使用する台">
+                <option value="">なし</option>
+              </select>
+            </label>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-auto-station" aria-pressed="false" title="試合の生成・終了時に空いている台を自動で割り当てます">
               ⚡ 自動割当: <strong id="auto-station-label">OFF</strong>
             </button>
@@ -182,6 +186,9 @@
     <button type="button" class="btn btn-primary" id="btn-draw-next">
       <span>▶ 次を抽選</span><span class="shortcut-hint">Space</span>
     </button>
+    <button type="button" class="btn btn-accent" id="btn-quick-draft">
+      <span>⚡ クイック振り分け</span>
+    </button>
     <button type="button" class="btn btn-secondary" id="btn-undo">
       <span>↩ 1手戻す</span><span class="shortcut-hint">Z</span>
     </button>
@@ -201,7 +208,7 @@
       <span>📺 背景: <strong id="bg-mode-label">ダーク</strong></span>
     </button>
     <button type="button" class="btn btn-secondary" id="btn-share-viewer">
-      <span>🔗 参加者用URL共有</span>
+      <span>🔗 参加者共有 / QR</span>
     </button>
     <button type="button" class="btn btn-danger" id="btn-reset">
       <span>🔄 リセット</span>
@@ -305,32 +312,75 @@
     </div>
   </div>
 
-  <!-- 参加者用閲覧URL共有モーダル -->
+  <!-- 参加者用閲覧URL共有 & QRコードモーダル -->
   <div class="modal-overlay" id="modal-share-viewer" role="dialog" aria-modal="true"
     aria-labelledby="modal-title-share-viewer" aria-hidden="true">
-    <div class="modal-container" style="max-width: 600px;">
+    <div class="modal-container" style="max-width: 680px;">
       <div class="modal-header">
-        <h2 class="modal-title" id="modal-title-share-viewer">参加者用 閲覧URLの共有</h2>
+        <h2 class="modal-title" id="modal-title-share-viewer">参加者用 閲覧URL &amp; QRコード共有</h2>
         <button type="button" class="modal-close-btn" id="btn-close-share-viewer" aria-label="閉じる">&times;</button>
       </div>
       <div class="modal-body share-modal-body">
-        <p class="modal-text">
-          このURLでは<strong>チームの編集・メンバー入替・抽選・トーナメント勝敗操作</strong>は一切できません。<br>
-          <small>URL自体に現在のチーム構成と試合結果が埋め込まれるため、サーバー設定なしでDiscord等に貼ってそのまま共有できます。</small>
-        </p>
+        <div class="share-mode-banner" id="share-mode-banner">
+          <span class="share-mode-badge" id="share-mode-badge">SNAPSHOT</span>
+          <span class="share-mode-desc" id="share-mode-desc">現在の状態をURLに埋め込んで共有します。</span>
+        </div>
 
         <fieldset class="form-group fieldset-reset">
-          <legend class="form-label">開いたときの初期表示タブ</legend>
-          <div class="radio-row">
-            <label class="radio-label"><input type="radio" name="share-initial-tab" value="teams" checked> 👥 チーム一覧</label>
-            <label class="radio-label"><input type="radio" name="share-initial-tab" value="tournament"> 🏆 トーナメント表</label>
+          <legend class="form-label">共有方式</legend>
+          <div class="radio-stack">
+            <label class="radio-label">
+              <input type="radio" name="share-mode" value="realtime" checked>
+              <span><strong>📡 リアルタイム共有</strong>（別Wi-Fi・スマホ4G/5G対応 / 設定不要で自動反映）</span>
+            </label>
+            <label class="radio-label">
+              <input type="radio" name="share-mode" value="snapshot">
+              <span><strong>🔗 スナップショットURL</strong>（通信不要・URL自体に現在状態を埋め込み）</span>
+            </label>
+          </div>
+          <div class="share-realtime-cta is-hidden" id="share-realtime-cta">
+            <p class="hint-text" id="share-realtime-cta-text"></p>
+            <div class="share-realtime-cta-actions">
+              <button type="button" class="btn btn-accent btn-sm is-hidden" id="btn-start-realtime-from-share">⚡ リアルタイム共有を開始してURL・QRを発行</button>
+              <button type="button" class="btn btn-secondary btn-sm is-hidden" id="btn-open-session-from-share">⚙ セッション管理を開く</button>
+            </div>
           </div>
         </fieldset>
 
-        <div class="form-group">
-          <label class="form-label" for="input-share-url">参加者向け共有URL</label>
-          <input type="text" id="input-share-url" class="form-input share-url-input" readonly value="">
-          <p class="share-meta-note" id="share-url-note">※ ドラフト変更や試合結果を更新した後は、このURLを再度コピーして共有してください。</p>
+        <fieldset class="form-group fieldset-reset is-hidden" id="share-host-target-group">
+          <legend class="form-label">配布URLの種類（ローカル起動中）</legend>
+          <div class="radio-row">
+            <label class="radio-label"><input type="radio" name="share-host-target" value="public" checked> 🌐 公開URL（別Wi-Fi・スマホ4G/5G対応）</label>
+            <label class="radio-label"><input type="radio" name="share-host-target" value="local"> 🖥 このPCのURL（ローカル確認用）</label>
+          </div>
+        </fieldset>
+
+        <fieldset class="form-group fieldset-reset" id="share-initial-tab-group">
+          <legend class="form-label">開いたときの初期表示タブ</legend>
+          <div class="radio-row">
+            <label class="radio-label"><input type="radio" name="share-initial-tab" value="teams" checked> 👥 チーム一覧</label>
+            <label class="radio-label"><input type="radio" name="share-initial-tab" value="tournament" id="radio-share-tab-tournament"> 🏆 トーナメント表</label>
+          </div>
+        </fieldset>
+
+        <div class="share-url-qr-grid">
+          <div class="share-url-col">
+            <div class="form-group">
+              <label class="form-label" for="input-share-url">参加者向け共有URL（閲覧専用）</label>
+              <input type="text" id="input-share-url" class="form-input share-url-input" readonly value="生成中...">
+              <p class="share-meta-note" id="share-url-note"></p>
+            </div>
+          </div>
+          <div class="share-qr-box">
+            <div class="share-qr-preview" id="share-qr-preview" aria-label="参加者用URLのQRコード"></div>
+            <div class="share-qr-actions">
+              <span class="share-qr-caption" id="share-qr-caption">スマホで読み取り</span>
+              <div class="share-qr-btns">
+                <button type="button" class="btn btn-accent btn-sm" id="btn-zoom-share-qr">🔍 拡大</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-download-share-qr">💾 PNG保存</button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
       <div class="modal-footer share-modal-actions">
@@ -363,14 +413,23 @@
             </div>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-generate-stations">1番台〜N番台で生成</button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-add-stream-station">＋ 配信台を追加</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-add-freeplay-station">＋ フリー台を追加</button>
           </div>
-          <p class="hint-text">「自動」をOFFにした台（例: 配信台）は、空き台自動割当の対象から除外され、手動選択時のみ使用されます。</p>
+          <p class="hint-text">「配信台」は配信カード表示＆自動割当除外、「フリー台」はトーナメント進行に使わない台として参加者画面へ共有されます。</p>
         </div>
 
         <form class="station-add-form" id="station-add-form" autocomplete="off">
           <div class="field-cell">
             <label class="field-mini-label" for="input-station-name">新しい対戦台を追加</label>
-            <input type="text" id="input-station-name" class="form-input" placeholder="例: 5番台 / 配信台B" maxlength="24">
+            <input type="text" id="input-station-name" class="form-input" placeholder="例: 5番台 / 配信台B / フリー台1" maxlength="24">
+          </div>
+          <div class="field-cell station-add-kind-cell">
+            <label class="field-mini-label" for="input-station-kind">種別</label>
+            <select id="input-station-kind" class="form-input station-kind-select">
+              <option value="match">⚔ 進行台</option>
+              <option value="stream">📺 配信台</option>
+              <option value="free">🎮 フリー台</option>
+            </select>
           </div>
           <label class="radio-label station-add-auto-label">
             <input type="checkbox" id="input-station-auto" checked> 自動対象
@@ -434,7 +493,7 @@
         <div id="session-view-local">
           <div class="session-box">
             <h3 class="section-title">新しい共有セッションを作成</h3>
-            <p class="hint-text">現在のチーム振り分け・トーナメント進行・開いているタブをクラウドに保存し、同じ URL で複数人がリアルタイムに閲覧できるようにします。</p>
+            <p class="hint-text">設定・アカウント登録は不要です。チーム振り分け・トーナメント進行・対戦台状況をリアルタイムに共有でき、同じWi-Fiでなくても（スマホ4G/5G・遠隔拠点でも）閲覧できます。</p>
             <form id="form-create-session" class="session-form-stack" autocomplete="off">
               <div class="field-cell">
                 <label class="field-mini-label" for="input-session-title">セッション名（大会名など）</label>
@@ -489,6 +548,7 @@
             <div class="session-url-row">
               <input type="text" id="input-view-url" class="form-input" readonly>
               <button type="button" class="btn btn-primary" id="btn-copy-view-url">📋 コピー</button>
+              <button type="button" class="btn btn-accent" id="btn-session-show-qr">📱 QR表示</button>
             </div>
             <div class="session-obs-row">
               <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-obs-bracket">📺 OBS用トーナメントURLをコピー</button>
@@ -533,17 +593,16 @@
           </div>
         </div>
 
-        <!-- Firebase 接続設定（未設定時は展開・設定済み時は折りたたみ） -->
+        <!-- カスタム Firebase 接続設定（通常は設定不要） -->
         <details class="firebase-config-details" id="firebase-config-details">
           <summary class="firebase-config-summary">
-            <span>⚙ Firebase 接続設定</span>
-            <span class="firebase-config-badge" id="firebase-config-status-text">未設定</span>
+            <span>⚙ カスタム Firebase 接続設定（上級者向け・通常は設定不要）</span>
+            <span class="firebase-config-badge" id="firebase-config-status-text">標準クラウド中継 (設定不要)</span>
           </summary>
           <div class="firebase-config-body">
             <p class="hint-text">
-              GitHub Pages 上で全員が共有セッションを使えるようにするには、<code>FIREBASE_SETUP.md</code> の手順に従って
-              <code>js/firebase-config.js</code> に Firebase の設定を貼り付けてデプロイしてください。<br>
-              デプロイ前にこのブラウザだけで動作確認したい場合は、下に <code>firebaseConfig</code>（または <code>databaseURL</code>）を貼り付けて一時保存できます。
+              標準のリアルタイム中継が自動で有効になっているため、通常は Firebase の設定やアカウント登録は不要です。<br>
+              独自の Firebase Realtime Database を使いたい場合のみ、<code>js/firebase-config.js</code> に設定するか、下の欄に <code>firebaseConfig</code>（または <code>databaseURL</code>）を貼り付けてください。
             </p>
             <textarea id="textarea-firebase-config" class="form-input firebase-config-textarea" rows="4"
               placeholder='例: { "apiKey": "...", "databaseURL": "https://your-project-default-rtdb.asia-southeast1.firebasedatabase.app", ... }'></textarea>
@@ -561,38 +620,23 @@
     </div>
   </div>
 
-  <!-- 参加者用URL共有モーダル -->
-  <div class="modal-overlay" id="modal-share-viewer" role="dialog" aria-modal="true"
-    aria-labelledby="modal-title-share-viewer" aria-hidden="true">
-    <div class="modal-container" style="max-width: 600px;">
+  <!-- QRコード拡大モーダル -->
+  <div class="modal-overlay" id="modal-qr-zoom" role="dialog" aria-modal="true"
+    aria-labelledby="modal-title-qr-zoom" aria-hidden="true">
+    <div class="modal-container modal-qr-zoom-container" style="max-width: 500px;">
       <div class="modal-header">
-        <h2 class="modal-title" id="modal-title-share-viewer">参加者用閲覧ページのURL共有</h2>
-        <button type="button" class="modal-close-btn" id="btn-close-share-viewer" aria-label="閉じる">&times;</button>
+        <h2 class="modal-title" id="modal-title-qr-zoom">参加者用 QRコード</h2>
+        <button type="button" class="modal-close-btn" id="btn-close-qr-zoom" aria-label="閉じる">&times;</button>
       </div>
-      <div class="modal-body">
-        <p class="modal-text">
-          チーム編集やトーナメント操作ができない<strong>閲覧専用ページ</strong>のURLです。現在のチーム編成とトーナメント結果がURL自体に埋め込まれます。<br>
-          <small>※ 試合結果やチーム構成を更新した際は、最新のURLを改めて参加者に共有してください。</small>
-        </p>
-
-        <fieldset class="form-group fieldset-reset">
-          <legend class="form-label">開いたときの初期表示タブ</legend>
-          <div class="radio-row">
-            <label class="radio-label"><input type="radio" name="share-initial-tab" value="teams" checked> 👥 チーム一覧</label>
-            <label class="radio-label"><input type="radio" name="share-initial-tab" value="tournament" id="radio-share-tab-tournament"> 🏆 トーナメント表</label>
-          </div>
-        </fieldset>
-
-        <div class="form-group">
-          <label class="form-label" for="input-share-url">参加者配布用URL</label>
-          <input type="text" id="input-share-url" class="form-input share-url-input" readonly value="生成中...">
-          <p class="share-meta-note" id="share-url-note"></p>
-        </div>
+      <div class="modal-body qr-zoom-body">
+        <div class="qr-zoom-frame" id="qr-zoom-frame"></div>
+        <p class="qr-zoom-subtitle" id="qr-zoom-subtitle">スマートフォンのカメラで読み取ってください</p>
+        <input type="text" class="form-input share-url-input qr-zoom-url" id="qr-zoom-url" readonly value="">
       </div>
       <div class="modal-footer share-modal-actions">
-        <a href="view.html" target="_blank" rel="noopener" class="btn btn-secondary" id="link-preview-viewer">👁 プレビューを開く</a>
-        <button type="button" class="btn btn-primary" id="btn-copy-share-url">📋 URLをコピー</button>
-        <button type="button" class="btn btn-secondary" id="btn-cancel-share-viewer">閉じる</button>
+        <button type="button" class="btn btn-secondary" id="btn-download-zoom-qr">💾 PNG保存</button>
+        <button type="button" class="btn btn-primary" id="btn-copy-zoom-qr-url">📋 URLコピー</button>
+        <button type="button" class="btn btn-secondary" id="btn-footer-close-qr-zoom">閉じる</button>
       </div>
     </div>
   </div>

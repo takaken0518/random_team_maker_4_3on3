@@ -504,6 +504,138 @@ export class AnimationManager {
   }
 
   /**
+   * クイック振り分け演出（トナメ生成演出と同じカットイン + 各スロットの高速シャッフル＆順次ロックオン）
+   * @param {HTMLElement} teamsGridEl
+   * @param {Array} players
+   * @param {Array<{ teamIndex: number, slotIndex: number }>} assignedSlots
+   */
+  async playQuickTeamDraft(teamsGridEl, players = [], assignedSlots = []) {
+    if (!teamsGridEl) return;
+
+    const prevBanner = document.querySelector('.bracket-boot-banner');
+    if (prevBanner) prevBanner.remove();
+
+    const targetCount = assignedSlots.length || players.length;
+    const banner = document.createElement('div');
+    banner.className = 'bracket-boot-banner';
+    banner.setAttribute('aria-hidden', 'true');
+    banner.innerHTML = `
+      <div class="bb-scanline"></div>
+      <div class="bb-inner">
+        <div class="bb-kicker">TEAM SELECTION SYSTEM // QUICK DEPLOY PROTOCOL</div>
+        <div class="bb-title">UNITS INITIALIZING</div>
+        <div class="bb-sub">SHUFFLING &amp; DEPLOYING ${targetCount} PLAYERS...</div>
+      </div>
+    `;
+    document.body.appendChild(banner);
+    setTimeout(() => banner.classList.add('is-leaving'), 850);
+    setTimeout(() => banner.remove(), 1250);
+
+    teamsGridEl.classList.remove('is-quick-drafting');
+    void teamsGridEl.offsetWidth;
+    teamsGridEl.classList.add('is-quick-drafting');
+
+    const cards = Array.from(teamsGridEl.querySelectorAll('.team-card'));
+    cards.forEach((card, idx) => {
+      card.style.setProperty('--match-stagger', `${Math.min(idx * 35, 420)}ms`);
+    });
+
+    const targetKeys = new Set(assignedSlots.map(s => `${s.teamIndex}:${s.slotIndex}`));
+    const slotEls = Array.from(teamsGridEl.querySelectorAll('.slot-item.is-filled[data-team-index][data-slot-index]'))
+      .filter(el => targetKeys.size === 0 || targetKeys.has(`${el.dataset.teamIndex}:${el.dataset.slotIndex}`));
+
+    if (slotEls.length > 0 && players.length > 0) {
+      const slotStates = slotEls.map((slotEl) => {
+        const nameEl = slotEl.querySelector('.slot-player-name');
+        const fighterEl = slotEl.querySelector('.slot-fighter-name');
+        const handleEl = nameEl?.querySelector('.slot-drag-handle');
+        const finalName = nameEl
+          ? Array.from(nameEl.childNodes)
+            .filter(n => n.nodeType === 3)
+            .map(n => n.textContent)
+            .join('') || nameEl.textContent
+          : '';
+        return {
+          slotEl,
+          nameEl,
+          fighterEl,
+          handleHtml: handleEl ? handleEl.outerHTML : '',
+          finalName,
+          finalFighter: fighterEl ? fighterEl.textContent : '',
+          locked: false,
+        };
+      });
+
+      const setSlotDisplay = (s, nameText, fighterText) => {
+        if (s.nameEl) {
+          s.nameEl.innerHTML = `${s.handleHtml}${escapeHtml(nameText)}`;
+        }
+        if (s.fighterEl) {
+          s.fighterEl.textContent = fighterText || '';
+        }
+      };
+
+      slotStates.forEach(s => s.slotEl.classList.add('is-seed-shuffling'));
+
+      const start = performance.now();
+      const totalDuration = Math.min(480 + slotStates.length * 42, 1350);
+      let lastTick = 0;
+
+      await new Promise((resolve) => {
+        const frame = (now) => {
+          const elapsed = now - start;
+          const progress = Math.min(elapsed / totalDuration, 1);
+
+          slotStates.forEach((s, i) => {
+            const lockThreshold = ((i + 1) / slotStates.length) * 0.88 + 0.1;
+            if (!s.locked && progress >= lockThreshold) {
+              s.locked = true;
+              s.slotEl.classList.remove('is-seed-shuffling');
+              s.slotEl.classList.add('is-seed-locked');
+              setSlotDisplay(s, s.finalName, s.finalFighter);
+              sound.playDecodeBlip();
+            }
+          });
+
+          if (now - lastTick > 48) {
+            lastTick = now;
+            let anyUnlocked = false;
+            slotStates.forEach((s) => {
+              if (s.locked) return;
+              anyUnlocked = true;
+              const randPlayer = players[Math.floor(Math.random() * players.length)];
+              if (randPlayer) {
+                setSlotDisplay(s, randPlayer.name, randPlayer.fighter || '');
+              }
+            });
+            if (anyUnlocked) {
+              sound.playTick(progress * 0.5);
+            }
+          }
+
+          if (progress < 1) {
+            requestAnimationFrame(frame);
+          } else {
+            slotStates.forEach((s) => {
+              s.slotEl.classList.remove('is-seed-shuffling');
+              s.slotEl.classList.add('is-seed-locked');
+              setSlotDisplay(s, s.finalName, s.finalFighter);
+            });
+            sound.playLockOn();
+            resolve();
+          }
+        };
+        requestAnimationFrame(frame);
+      });
+    }
+
+    setTimeout(() => {
+      teamsGridEl.classList.remove('is-quick-drafting');
+      teamsGridEl.querySelectorAll('.is-seed-locked').forEach(el => el.classList.remove('is-seed-locked'));
+    }, 900);
+  }
+
+  /**
    * 優勝チーム決定時のフルスクリーン祝福演出（GRAND CHAMPION カットイン + 紙吹雪パーティクル）
    * @param {Object} team - 優勝チーム
    */
