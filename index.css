@@ -6906,3 +6906,12 @@ a.btn.is-disabled {
     animation: none !important;
   }
 }
+
+/* OBSチームカード: 新規加入スロットの演出 */
+.obs-single-compact .slot-item.obs-just-filled { animation: obsSlotJoin 0.9s cubic-bezier(.2, 1.2, .4, 1) both; }
+@keyframes obsSlotJoin {
+  0% { opacity: 0; transform: translateX(-24px) scale(.96); box-shadow: 0 0 0 0 var(--team-color); }
+  60% { opacity: 1; transform: translateX(0) scale(1.03); box-shadow: 0 0 24px 4px var(--team-color); }
+  100% { transform: none; box-shadow: 0 0 0 0 transparent; }
+}
+@media (prefers-reduced-motion: reduce) { .obs-single-compact .slot-item.obs-just-filled { animation: none; } }

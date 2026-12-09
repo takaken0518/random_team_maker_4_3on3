@@ -144,14 +144,17 @@ function buildObsUrl(team) {
   return url.toString();
 }
 
-function renderCompactCard(team, isTarget, step) {
+let lastMountHtml = '';
+let lastFilledKeys = null; // 前回描画時の「チーム+スロット」埋まり状況（新規加入の演出用）
+
+function renderCompactCard(team, isTarget, step, justFilled = new Set()) {
   const filled = team.slots.filter(s => s.player).length;
   const isComplete = filled === team.slots.length;
   const statusText = isComplete ? 'FORMED' : isTarget ? `TARGET · ${filled}/${team.slots.length}` : `${filled}/${team.slots.length}`;
 
   const slots = team.slots.map((slot, s) => {
     const isActive = isTarget && step && step.slotIndex === s && !slot.player;
-    const cls = ['slot-item', slot.player ? 'is-filled' : '', isActive ? 'is-active-drawing' : '']
+    const cls = ['slot-item', slot.player ? 'is-filled' : '', isActive ? 'is-active-drawing' : '', justFilled.has(s) ? 'obs-just-filled' : '']
       .filter(Boolean).join(' ');
     const body = slot.player
       ? `<span class="slot-player-name" title="${escapeHtml(slot.player.name)}">${escapeHtml(slot.player.name)}</span>
@@ -196,6 +199,7 @@ function renderBannerCard(team) {
           </svg>
         </div>
         <div class="formation-info">
+          <div class="formation-label-row"><div class="formation-label">UNIT FORMED</div></div>
           <div class="formation-team-name">${escapeHtml(team.name)}</div>
           <ul class="formation-members">${members}</ul>
         </div>
@@ -231,9 +235,22 @@ function render() {
   selectedTeamKey = team.letter.toUpperCase();
   document.title = `${team.name} | OBS TEAM CARD`;
 
-  dom.mount.innerHTML = cardStyle === 'banner'
+  // 直前の描画から新しく埋まったスロットを検出（同一チーム表示中のみ）
+  const filledNow = team.slots.map(s => (s.player ? `${s.player.name}|${s.player.fighter || ''}` : ''));
+  const justFilled = new Set();
+  if (lastFilledKeys && lastFilledKeys.team === team.letter) {
+    filledNow.forEach((k, i) => { if (k && k !== lastFilledKeys.slots[i]) justFilled.add(i); });
+  }
+  lastFilledKeys = { team: team.letter, slots: filledNow };
+
+  const html = cardStyle === 'banner'
     ? renderBannerCard(team)
-    : renderCompactCard(team, isTarget, step);
+    : renderCompactCard(team, isTarget, step, justFilled);
+  // 内容が変わらない再描画ではDOMを触らない（CSSアニメーションの不要な再生を防ぐ）
+  if (html !== lastMountHtml) {
+    dom.mount.innerHTML = html;
+    lastMountHtml = html;
+  }
 
   // タブ一覧
   if (state.teams && state.teams.length > 0) {
