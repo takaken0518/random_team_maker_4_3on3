@@ -690,8 +690,22 @@ function renderTeamsGrid(state, step) {
 function toggleControlBar() {
   const hidden = dom.controlBar.classList.toggle('is-hidden');
   const b = document.getElementById('btn-toggle-controls');
-  if (b) { b.textContent = hidden ? '▲' : '▼'; b.setAttribute('aria-expanded', String(!hidden)); }
+  if (b) {
+    b.classList.toggle('is-collapsed', hidden);
+    b.setAttribute('aria-expanded', String(!hidden));
+    b.querySelector('.controls-toggle-icon').textContent = hidden ? '▲' : '▼';
+    b.querySelector('.controls-toggle-text').textContent = hidden ? '操作メニューを開く' : '操作メニューを折りたたむ';
+  }
 }
+
+(function trackControlBarHeight() {
+  const bar = document.getElementById('control-bar');
+  if (!bar) return;
+  const update = () => document.documentElement.style.setProperty('--control-bar-h', bar.offsetHeight + 'px');
+  update();
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(update).observe(bar);
+  window.addEventListener('resize', update);
+})();
 
 let lastSkipAt = 0;
 async function handleDrawNext() {
