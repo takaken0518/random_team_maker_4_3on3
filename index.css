@@ -6922,3 +6922,24 @@ a.btn.is-disabled {
 .slot-item .slot-fighter-name:empty { visibility: hidden; display: inline-block; min-width: 1px; }
 .b-slot.is-seed-shuffling .b-slot-name, .b-slot.is-seed-locked .b-slot-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stage-player-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 操作バー表示切替ハンドル */
+.controls-toggle {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 101;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  color: var(--text-sub);
+  background: var(--panel-strong);
+  border: 1px solid rgba(0, 229, 255, 0.28);
+  cursor: pointer;
+  opacity: 0.6;
+  transition: opacity 0.18s, bottom 0.18s;
+}
+.controls-toggle:hover { opacity: 1; color: #fff; }
+

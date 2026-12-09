@@ -687,6 +687,12 @@ function renderTeamsGrid(state, step) {
    ドラフト進行
    ========================================================================== */
 
+function toggleControlBar() {
+  const hidden = dom.controlBar.classList.toggle('is-hidden');
+  const b = document.getElementById('btn-toggle-controls');
+  if (b) { b.textContent = hidden ? '▲' : '▼'; b.setAttribute('aria-expanded', String(!hidden)); }
+}
+
 let lastSkipAt = 0;
 async function handleDrawNext() {
   if (isReadOnly()) return;
@@ -2770,9 +2776,10 @@ async function initApp() {
       e.preventDefault();
       handleUndo();
     } else if (e.key === 'h' || e.key === 'H') {
-      dom.controlBar.classList.toggle('is-hidden');
+      toggleControlBar();
     }
   });
+  document.getElementById('btn-toggle-controls')?.addEventListener('click', toggleControlBar);
 
   // URL に ?session= が含まれていればクラウドセッションを初期化接続
   if (urlSessionId) {
