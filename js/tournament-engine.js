@@ -514,6 +514,47 @@ export function recalculateTournament(tournament) {
 }
 
 /**
+ * 最終順位を算出する（優勝決定後のみ。未決定なら null）
+ * - 1位: 優勝 / 2位: 決勝敗者 / 以降: Losers Bracket の敗退ラウンドが遅い順（同ラウンド敗退は同順位）
+ * @returns {Array<{ rank: number, teamIndex: number, label: string }>|null}
+ */
+export function computeStandings(tournament) {
+  if (!tournament || !tournament.matches) return null;
+  const champ = tournament.championTeamIndex;
+  if (champ === null || champ === undefined) return null;
+  const { matches } = tournament;
+
+  const finalMatch = tournament.needsReset ? matches['GF-M2'] : matches['GF-M1'];
+  const runnerUp = finalMatch?.loserTeamIndex;
+
+  const eliminated = []; // { teamIndex, round }
+  for (const m of Object.values(matches)) {
+    if (m.bracket === 'losers' && m.status === 'completed' && m.loserTeamIndex !== null && m.loserTeamIndex !== undefined) {
+      eliminated.push({ teamIndex: m.loserTeamIndex, round: m.round });
+    }
+  }
+  eliminated.sort((a, b) => b.round - a.round);
+
+  const result = [{ rank: 1, teamIndex: champ, label: '優勝' }];
+  let placed = 1;
+  if (runnerUp !== null && runnerUp !== undefined) {
+    result.push({ rank: 2, teamIndex: runnerUp, label: '準優勝' });
+    placed = 2;
+  }
+  let i = 0;
+  while (i < eliminated.length) {
+    const round = eliminated[i].round;
+    const rank = placed + 1;
+    while (i < eliminated.length && eliminated[i].round === round) {
+      result.push({ rank, teamIndex: eliminated[i].teamIndex, label: `${rank}位` });
+      i++;
+      placed++;
+    }
+  }
+  return result;
+}
+
+/**
  * 各対戦台の使用中・空き・予約状況を集計する
  * 進行中 (`status === 'ready'`) のマッチに割り当てられている台を「使用中」、それ以外を「空き」と定義する
  */
