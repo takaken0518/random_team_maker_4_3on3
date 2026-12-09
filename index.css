@@ -6953,3 +6953,24 @@ a.btn.is-disabled {
   color: #021018;
   box-shadow: 0 0 12px var(--cyan-glow);
 }
+
+/* シード（不戦勝）進出のみのカード: コンパクト表示で縦幅を節約 */
+.b-match.is-seed-compact { opacity: 0.85; border-style: dashed; }
+.b-match.is-seed-compact .b-match-meta { padding: 1px 10px; font-size: 10px; }
+.b-match.is-seed-compact .b-slot { min-height: 30px; padding-top: 3px; padding-bottom: 3px; }
+.b-match.is-seed-compact .b-slot.is-bye { min-height: 14px; padding-top: 0; padding-bottom: 0; font-size: 10px; opacity: 0.55; }
+.b-match.is-seed-compact .b-slot.is-bye .b-slot-badge { padding: 0 4px; font-size: 9px; }
+.b-match.is-seed-compact .b-slot-members { display: none; }
+
+/* 最終順位（リザルト） */
+.b-standings { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(130, 195, 220, 0.18); }
+.b-standings-title { font-family: var(--font-display); font-size: 12px; font-weight: 700; letter-spacing: 0.14em; color: var(--text-sub); margin-bottom: 8px; }
+.b-standings-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.b-standing-row { display: flex; align-items: center; gap: 10px; padding: 6px 10px; background: rgba(3, 11, 20, 0.6); border-left: 3px solid var(--team-color, var(--cyan)); }
+.b-standing-rank { font-family: var(--font-display); font-weight: 700; min-width: 44px; color: var(--amber); }
+.b-standing-row.is-rank-1 .b-standing-rank { color: #ffd95e; font-size: 1.1em; }
+.b-standing-row.is-rank-2 .b-standing-rank { color: #d6e4ee; }
+.b-standing-row.is-rank-3 .b-standing-rank { color: #ff8a3d; }
+.b-standing-emblem { font-family: var(--font-display); font-weight: 700; color: var(--team-color, var(--cyan)); }
+.b-standing-name { font-weight: 700; }
+.b-standing-members { margin-left: auto; font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }

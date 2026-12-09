@@ -2,7 +2,7 @@
  * bracket-renderer.js - ダブルイリミネーション・トーナメント表のHTML描画とインタラクション補助
  */
 
-import { getStationOccupancy } from './tournament-engine.js';
+import { getStationOccupancy, computeStandings } from './tournament-engine.js';
 
 function escapeHtml(str) {
   return String(str ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -229,9 +229,13 @@ function renderMatchCard(match, teams, interactive, matches, stationCtx) {
     pending: 'WAITING',
     ready: 'READY',
     completed: 'FINISHED',
-    bye: 'BYE ADVANCE',
+    bye: 'SEED',
     inactive: 'OPTIONAL',
   };
+
+  // シード（不戦勝）進出のみのカードはコンパクト表示にして縦幅を節約
+  const isSeedCompact = match.status === 'bye' && match.isAutoResolved
+    && (match.teamA?.state === 'TEAM' || match.teamB?.state === 'TEAM');
 
   const hasLiveStation = match.status === 'ready' && Boolean(match.stationId && stationCtx?.stationById.has(match.stationId));
 
@@ -240,6 +244,7 @@ function renderMatchCard(match, teams, interactive, matches, stationCtx) {
     `status-${match.status}`,
     `bracket-${match.bracket}`,
     hasLiveStation ? 'has-station' : '',
+    isSeedCompact ? 'is-seed-compact' : '',
   ].filter(Boolean).join(' ');
 
   const canClear = interactive && !match.isAutoResolved && match.status === 'completed';
@@ -280,6 +285,31 @@ function renderRoundColumn(roundObj, matches, teams, interactive, stationCtx) {
 }
 
 /**
+ * 最終順位（リザルト）一覧を描画
+ */
+function renderStandings(tournament, teams) {
+  const standings = computeStandings(tournament);
+  if (!standings || standings.length === 0) return '';
+  const rows = standings.map(s => {
+    const t = teams[s.teamIndex];
+    if (!t) return '';
+    const members = formatTeamMembers(t);
+    return `
+      <li class="b-standing-row is-rank-${s.rank}" style="--team-color:${t.color}">
+        <span class="b-standing-rank">${s.rank}位</span>
+        <span class="b-standing-emblem">${escapeHtml(t.letter)}</span>
+        <span class="b-standing-name">${escapeHtml(t.name)}</span>
+        <span class="b-standing-members" title="${escapeHtml(members)}">${escapeHtml(members)}</span>
+      </li>`;
+  }).join('');
+  return `
+    <div class="b-standings">
+      <div class="b-standings-title">FINAL STANDINGS / 最終順位</div>
+      <ol class="b-standings-list">${rows}</ol>
+    </div>`;
+}
+
+/**
  * 優勝チームバナーを描画
  */
 function renderChampionBanner(tournament, teams) {
@@ -300,6 +330,7 @@ function renderChampionBanner(tournament, teams) {
           <div class="b-champ-members">${escapeHtml(members)}</div>
         </div>
       </div>
+      ${renderStandings(tournament, teams)}
     </div>`;
 }
 

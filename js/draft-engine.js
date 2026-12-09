@@ -190,6 +190,8 @@ export function quickAssignTeams({ reshuffleAll = false } = {}) {
   if (shouldReshuffleAll) {
     for (const team of teams) {
       for (const slot of (team.slots || [])) {
+        // 助っ人枠は抽選対象外なので保持する
+        if (slot.player?.isHelper) continue;
         slot.player = null;
         delete slot.confirmedAt;
       }
