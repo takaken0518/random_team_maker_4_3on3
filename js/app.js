@@ -696,7 +696,7 @@ async function handleDrawNext() {
     return;
   }
   // スキップ直後の二重発火（keydown + click）で次の抽選が即始まるのを防ぐ
-  if (performance.now() - lastSkipAt < 500) return;
+  if (performance.now() - lastSkipAt < 600) { lastSkipAt = performance.now(); return; }
 
   const state = store.getState();
   if (state.isSpinning) {
@@ -2748,6 +2748,7 @@ async function initApp() {
     // 部隊結成演出中なら Space / Enter / Escape で閉じる
     if (e.code === 'Space' || e.code === 'Enter' || e.key === 'Escape') {
       if (animation.skipFormation()) {
+        lastSkipAt = performance.now();
         e.preventDefault();
         return;
       }
