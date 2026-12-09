@@ -6915,3 +6915,10 @@ a.btn.is-disabled {
   100% { transform: none; box-shadow: 0 0 0 0 transparent; }
 }
 @media (prefers-reduced-motion: reduce) { .obs-single-compact .slot-item.obs-just-filled { animation: none; } }
+
+/* 抽選演出: スロット内の文字入れ替えでレイアウトが揺れないよう固定 */
+.slot-item.is-seed-shuffling, .slot-item.is-seed-locked { contain: layout paint; }
+.slot-item .slot-player-name { min-height: 1.4em; }
+.slot-item .slot-fighter-name:empty { visibility: hidden; display: inline-block; min-width: 1px; }
+.b-slot.is-seed-shuffling .b-slot-name, .b-slot.is-seed-locked .b-slot-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage-player-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

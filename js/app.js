@@ -687,16 +687,21 @@ function renderTeamsGrid(state, step) {
    ドラフト進行
    ========================================================================== */
 
+let lastSkipAt = 0;
 async function handleDrawNext() {
   if (isReadOnly()) return;
   // 部隊結成演出が表示中の場合、演出を閉じる
   if (animation.skipFormation()) {
+    lastSkipAt = performance.now();
     return;
   }
+  // スキップ直後の二重発火（keydown + click）で次の抽選が即始まるのを防ぐ
+  if (performance.now() - lastSkipAt < 500) return;
 
   const state = store.getState();
   if (state.isSpinning) {
     animation.skipRoulette();
+    lastSkipAt = performance.now();
     return;
   }
 
@@ -2733,6 +2738,11 @@ async function initApp() {
     }
     // 入力要素・セレクト操作中はグローバルショートカットを無効化
     if (e.target && typeof e.target.matches === 'function' && e.target.matches('input, textarea, select')) {
+      return;
+    }
+    // キー長押しによる連続発火を無視（演出スキップ後の意図しない次抽選を防止）
+    if (e.repeat && (e.code === 'Space' || e.code === 'Enter')) {
+      e.preventDefault();
       return;
     }
     // 部隊結成演出中なら Space / Enter / Escape で閉じる
