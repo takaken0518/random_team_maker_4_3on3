@@ -51,10 +51,11 @@ export function initializeDraft(players, teamCount, mode = 'round') {
     name: getTeamName(t),
     letter: getTeamLetter(t),
     color: TEAM_COLORS[t % TEAM_COLORS.length],
-    slots: Array.from({ length: size }, (_, s) => ({
+    // 3人に満たない枠は「助っ人」で自動補充（抽選対象外）
+    slots: Array.from({ length: Math.max(size, 3) }, (_, s) => ({
       slotNumber: s + 1,
       label: ordinal(s + 1),
-      player: null,
+      player: s < size ? null : { id: `helper_${t}_${s}`, name: '助っ人', fighter: '', isHelper: true },
     })),
   }));
 

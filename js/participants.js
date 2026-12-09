@@ -128,7 +128,7 @@ export function validateTeamConfig(playerCount, teamCount) {
   return {
     isValid: true,
     sizes,
-    message: `${playerCount} 名 → ${breakdown}` + (playerCount > sizes.reduce((a, b) => a + b, 0) ? `（余り ${playerCount - sizes.reduce((a, b) => a + b, 0)} 名は枠外）` : ''),
+    message: `${playerCount} 名 → ${breakdown}` + (playerCount < teamCount * 3 ? `（不足 ${teamCount * 3 - playerCount} 枠は助っ人）` : '') + (playerCount > sizes.reduce((a, b) => a + b, 0) ? `（余り ${playerCount - sizes.reduce((a, b) => a + b, 0)} 名は枠外）` : ''),
   };
 }
 
