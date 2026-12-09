@@ -88,6 +88,8 @@ export async function readCsvFile(file) {
  */
 export function computeTeamSizes(playerCount, teamCount) {
   if (teamCount < 1 || playerCount < teamCount) return [];
+  // 3人以上確保できるなら全チーム3人固定（4人チームは作らず、余りは枠外）
+  if (playerCount >= teamCount * 3) return Array.from({ length: teamCount }, () => 3);
   const base = Math.floor(playerCount / teamCount);
   const extra = playerCount % teamCount;
   return Array.from({ length: teamCount }, (_, i) => base + (i < extra ? 1 : 0));
@@ -126,7 +128,7 @@ export function validateTeamConfig(playerCount, teamCount) {
   return {
     isValid: true,
     sizes,
-    message: `${playerCount} 名 → ${breakdown}`,
+    message: `${playerCount} 名 → ${breakdown}` + (playerCount > sizes.reduce((a, b) => a + b, 0) ? `（余り ${playerCount - sizes.reduce((a, b) => a + b, 0)} 名は枠外）` : ''),
   };
 }
 
