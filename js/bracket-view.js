@@ -31,6 +31,7 @@ const dom = {
   filterTabs: $('obs-filter-tabs'),
   btnAutoStations: $('btn-obs-auto-stations'),
   btnShuffle: $('btn-obs-shuffle'),
+  btnAlpha: $('btn-obs-alpha'),
   btnInteractive: $('btn-obs-interactive'),
   interactiveLabel: $('obs-interactive-label'),
   btnBg: $('btn-obs-bg'),
@@ -124,6 +125,7 @@ function render() {
   document.body.className = `obs-bracket-page bg-${bgMode}${readonly ? ' is-readonly' : ''}`;
 
   if (dom.btnShuffle) dom.btnShuffle.classList.toggle('is-hidden', readonly);
+  if (dom.btnAlpha) dom.btnAlpha.classList.toggle('is-hidden', readonly);
   if (dom.btnInteractive) dom.btnInteractive.classList.toggle('is-hidden', readonly);
   if (dom.btnAutoStations) dom.btnAutoStations.classList.toggle('is-hidden', readonly);
 
@@ -149,7 +151,9 @@ function render() {
   if (tournament && prevSnap && prevSnap.createdAt === tournament.createdAt) {
     applyBracketProgressionAnimations(dom.mount, prevSnap, tournament);
   } else if (tournament && prevSnap && prevSnap.createdAt !== tournament.createdAt) {
-    animation.playTournamentCreation(dom.mount, teams);
+    animation.playTournamentCreation(dom.mount, teams, {
+      mode: tournament.seedMode === 'alphabetical' ? 'alphabetical' : 'random',
+    });
   }
   renderBracketConnectors(dom.mount, tournament, teams, prevSnap);
   if (tournament && prevSnap && tournament.championTeamIndex !== null && tournament.championTeamIndex !== prevSnap.championTeamIndex) {
@@ -218,24 +222,36 @@ async function init() {
     });
   }
 
-  dom.btnShuffle.addEventListener('click', () => {
+  const recreateBracket = (mode) => {
     if (!sessionSync.canEdit()) return;
     const state = store.getState();
     if (!state.teams || state.teams.length < 2) return;
     const hasProgress = state.tournament && Object.values(state.tournament.matches || {}).some(
       m => !m.isAutoResolved && m.status === 'completed'
     );
-    if (hasProgress && !confirm('進行中の試合結果があります。再シャッフルするとリセットされますがよろしいですか？')) {
+    const actionLabel = mode === 'alphabetical' ? 'アルファベット順 (A→Z) に並べ替える' : '再シャッフルする';
+    if (hasProgress && !confirm(`進行中の試合結果があります。${actionLabel}とリセットされますがよろしいですか？`)) {
       return;
     }
+    const isAlphabetical = mode === 'alphabetical';
     lastBracketSnapshot = null;
-    generateAndSaveTournament({ shuffle: true });
+    generateAndSaveTournament({
+      shuffle: !isAlphabetical,
+      order: isAlphabetical ? 'alphabetical' : 'random',
+    });
     syncUrlParams();
     render();
     const { teams } = resolveTournamentData(store.getState());
-    animation.playTournamentCreation(dom.mount, teams);
-    showToast('トーナメントをランダム再振り分けしました');
-  });
+    animation.playTournamentCreation(dom.mount, teams, { mode: isAlphabetical ? 'alphabetical' : 'random' });
+    showToast(isAlphabetical
+      ? 'トーナメントをアルファベット順 (A→Z) で再作成しました'
+      : 'トーナメントをランダム再振り分けしました');
+  };
+
+  dom.btnShuffle.addEventListener('click', () => recreateBracket('random'));
+  if (dom.btnAlpha) {
+    dom.btnAlpha.addEventListener('click', () => recreateBracket('alphabetical'));
+  }
 
   dom.btnInteractive.addEventListener('click', () => {
     if (!sessionSync.canEdit()) return;

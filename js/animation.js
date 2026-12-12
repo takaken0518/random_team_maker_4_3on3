@@ -379,12 +379,14 @@ export class AnimationManager {
   }
 
   /**
-   * トーナメント作成・ランダム振り分け演出（BRACKET INITIALIZING + 1回戦スロット高速シャッフル＆順次ロックオン）
+   * トーナメント作成演出（BRACKET INITIALIZING + 1回戦スロット順次ロックオン）
    * @param {HTMLElement} mountEl - トーナメント表のマウント要素
    * @param {Array} teams - state.teams
+   * @param {{ mode?: 'random'|'alphabetical' }} [options]
    */
-  async playTournamentCreation(mountEl, teams = []) {
+  async playTournamentCreation(mountEl, teams = [], { mode = 'random' } = {}) {
     if (!mountEl) return;
+    const isAlphabetical = mode === 'alphabetical';
 
     // 既存のバナーがあれば除去
     const prevBanner = document.querySelector('.bracket-boot-banner');
@@ -394,12 +396,18 @@ export class AnimationManager {
     const banner = document.createElement('div');
     banner.className = 'bracket-boot-banner';
     banner.setAttribute('aria-hidden', 'true');
+    const kickerText = isAlphabetical
+      ? 'DOUBLE ELIMINATION SYSTEM // ALPHABETICAL ORDER'
+      : 'DOUBLE ELIMINATION SYSTEM // SEEDING PROTOCOL';
+    const subText = isAlphabetical
+      ? `DEPLOYING ${teams.length} UNITS IN ORDER (A → Z)...`
+      : `SHUFFLING &amp; DEPLOYING ${teams.length} UNITS...`;
     banner.innerHTML = `
       <div class="bb-scanline"></div>
       <div class="bb-inner">
-        <div class="bb-kicker">DOUBLE ELIMINATION SYSTEM // SEEDING PROTOCOL</div>
+        <div class="bb-kicker">${kickerText}</div>
         <div class="bb-title">BRACKET INITIALIZING</div>
-        <div class="bb-sub">SHUFFLING &amp; DEPLOYING ${teams.length} UNITS...</div>
+        <div class="bb-sub">${subText}</div>
       </div>
     `;
     document.body.appendChild(banner);
@@ -416,7 +424,7 @@ export class AnimationManager {
       card.style.setProperty('--match-stagger', `${Math.min(idx * 28, 520)}ms`);
     });
 
-    // 3. Winners Round 1（および2回戦に直接登場するシード枠）のチーム名をルーレットシャッフル → 順次ロックオン
+    // 3. Winners Round 1（および2回戦に直接登場するシード枠）の順次ロックオン演出
     const r1Slots = Array.from(
       mountEl.querySelectorAll('.b-section-winners .b-slot.is-team[data-initial-seed="true"]')
     );
@@ -436,10 +444,14 @@ export class AnimationManager {
         };
       });
 
-      slotStates.forEach(s => s.slotEl.classList.add('is-seed-shuffling'));
+      if (!isAlphabetical) {
+        slotStates.forEach(s => s.slotEl.classList.add('is-seed-shuffling'));
+      }
 
       const start = performance.now();
-      const totalDuration = Math.min(420 + slotStates.length * 95, 1300);
+      const totalDuration = isAlphabetical
+        ? Math.min(280 + slotStates.length * 65, 900)
+        : Math.min(420 + slotStates.length * 95, 1300);
       let lastTick = 0;
 
       await new Promise((resolve) => {
@@ -461,8 +473,8 @@ export class AnimationManager {
             }
           });
 
-          // 未確定のスロットは高速でチーム名をシャッフル表示
-          if (now - lastTick > 48) {
+          // ランダム時は未確定スロットに高速シャッフル表示
+          if (!isAlphabetical && now - lastTick > 48) {
             lastTick = now;
             let anyUnlocked = false;
             slotStates.forEach((s) => {

@@ -425,22 +425,32 @@ export function renderStationChips(tournament, teams = [], stations = [], { read
  * トーナメント全体を描画
  * @param {Object} tournament
  * @param {Array} teams
- * @param {{ interactive?: boolean, filter?: 'all'|'winners'|'losers', stations?: Array, emptyTitle?: string, emptyDescription?: string, winnersHint?: string, losersHint?: string }} options
+ * @param {{ interactive?: boolean, filter?: 'all'|'winners'|'losers', stations?: Array, showCreateActions?: boolean, emptyTitle?: string, emptyDescription?: string, winnersHint?: string, losersHint?: string }} options
  */
 export function renderTournamentBracket(tournament, teams, {
   interactive = true,
   filter = 'all',
   stations = [],
+  showCreateActions = false,
   emptyTitle = 'NO BRACKET DATA',
-  emptyDescription = '2チーム以上編成されている状態で「🎲 ランダム振り分けで生成」を押すと、ダブルイリミネーションのトーナメント表が作成されます。',
+  emptyDescription = '2チーム以上編成されている状態で、ランダム振り分けまたはアルファベット順 (A→Z) を選んでダブルイリミネーションのトーナメント表を作成できます。',
   winnersHint,
   losersHint,
 } = {}) {
   if (!tournament || !teams || teams.length < 2) {
+    const canCreate = showCreateActions && Array.isArray(teams) && teams.length >= 2;
+    const actionsHtml = canCreate
+      ? `
+        <div class="b-empty-actions">
+          <button type="button" class="btn btn-primary" data-create-tournament="random">🎲 ランダム振り分けで作成</button>
+          <button type="button" class="btn btn-accent" data-create-tournament="alphabetical">🔤 アルファベット順 (A→Z) で作成</button>
+        </div>`
+      : '';
     return `
       <div class="b-empty-state panel">
         <div class="b-empty-title">${escapeHtml(emptyTitle)}</div>
         <p class="b-empty-desc">${escapeHtml(emptyDescription)}</p>
+        ${actionsHtml}
       </div>`;
   }
 

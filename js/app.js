@@ -103,8 +103,10 @@ const dom = {
   tournamentViewContainer: $('tournament-view-container'),
   stageTournamentCta: $('stage-tournament-cta'),
   btnStageCreateTournament: $('btn-stage-create-tournament'),
+  btnStageCreateTournamentAlpha: $('btn-stage-create-tournament-alpha'),
   btnOpenTournament: $('btn-open-tournament'),
   btnShuffleTournament: $('btn-shuffle-tournament'),
+  btnAlphaTournament: $('btn-alpha-tournament'),
   btnResetTournamentScores: $('btn-reset-tournament-scores'),
   linkObsBracket: $('link-obs-bracket'),
   btnBackToDraft: $('btn-back-to-draft'),
@@ -403,11 +405,12 @@ function renderUI(state) {
       const hideCta = state.isSpinning || state.teams.length < 2 || (readonly && !state.tournament);
       dom.stageTournamentCta.classList.toggle('is-hidden', hideCta);
       if (dom.btnStageCreateTournament) {
-        if (state.tournament) {
-          dom.btnStageCreateTournament.textContent = '🏆 ダブルイリミネーション・トーナメント表を開く';
-        } else {
-          dom.btnStageCreateTournament.textContent = '🏆 ダブルイリミネーション・トーナメントをランダム作成';
-        }
+        dom.btnStageCreateTournament.textContent = state.tournament
+          ? '🏆 ダブルイリミネーション・トーナメント表を開く'
+          : '🎲 トーナメントをランダム作成';
+      }
+      if (dom.btnStageCreateTournamentAlpha) {
+        dom.btnStageCreateTournamentAlpha.classList.toggle('is-hidden', Boolean(state.tournament) || readonly);
       }
     }
   } else {
@@ -424,6 +427,22 @@ function renderUI(state) {
     dom.btnOpenTournament.innerHTML = state.tournament
       ? '<span>🏆 トーナメント表</span>'
       : '<span>🏆 トーナメント作成</span>';
+  }
+  const canEditTournament = !readonly && !state.isSpinning && state.teams.length >= 2;
+  if (dom.btnShuffleTournament) {
+    dom.btnShuffleTournament.disabled = !canEditTournament;
+    dom.btnShuffleTournament.textContent = state.tournament
+      ? '🎲 ランダム再振り分け'
+      : '🎲 ランダムで作成';
+  }
+  if (dom.btnAlphaTournament) {
+    dom.btnAlphaTournament.disabled = !canEditTournament;
+    dom.btnAlphaTournament.textContent = state.tournament
+      ? '🔤 アルファベット順 (A→Z)'
+      : '🔤 アルファベット順で作成';
+  }
+  if (dom.btnResetTournamentScores) {
+    dom.btnResetTournamentScores.disabled = readonly || state.isSpinning || !state.tournament;
   }
   if (dom.btnShareViewer) {
     dom.btnShareViewer.disabled = state.teams.length === 0;
@@ -558,6 +577,7 @@ function renderTournamentSection(state) {
   dom.tournamentBracketMount.innerHTML = renderTournamentBracket(t, state.teams, {
     interactive: !isReadOnly(),
     stations,
+    showCreateActions: !isReadOnly() && state.teams.length >= 2,
   });
   if (t && prevSnap && prevSnap.createdAt === t.createdAt) {
     applyBracketProgressionAnimations(dom.tournamentBracketMount, prevSnap, t);
@@ -566,7 +586,42 @@ function renderTournamentSection(state) {
   lastBracketSnapshot = captureBracketAnimationSnapshot(t);
 }
 
-function handleOpenOrCreateTournament({ forceShuffle = false } = {}) {
+function createTournamentWithMode(mode = 'random') {
+  const state = store.getState();
+  if (state.isSpinning) return;
+  if (isReadOnly()) {
+    showToast('閲覧専用モードではトーナメントを作成・再振り分けできません');
+    return;
+  }
+  if (state.teams.length < 2) {
+    showToast('トーナメントを作成するには2チーム以上必要です');
+    return;
+  }
+
+  const normalizedMode = mode === 'alphabetical' ? 'alphabetical' : 'random';
+  sound.init();
+  sound.playFormation();
+  lastBracketSnapshot = null;
+  generateAndSaveTournament({
+    shuffle: normalizedMode === 'random',
+    order: normalizedMode,
+  });
+
+  if (normalizedMode === 'alphabetical') {
+    showToast(`${state.teams.length}チームをアルファベット順 (A→Z) でトーナメント表に配置しました！`);
+  } else {
+    showToast(`${state.teams.length}チームをランダムに振り分けてトーナメント表を生成しました！`);
+  }
+
+  switchView('tournament');
+  if (dom.tournamentBracketMount) {
+    const latestState = store.getState();
+    lastBracketSnapshot = captureBracketAnimationSnapshot(latestState.tournament);
+    animation.playTournamentCreation(dom.tournamentBracketMount, latestState.teams, { mode: normalizedMode });
+  }
+}
+
+function handleOpenOrCreateTournament({ forceShuffle = false, mode = 'random' } = {}) {
   const state = store.getState();
   if (state.isSpinning) return;
   if (isReadOnly()) {
@@ -582,20 +637,11 @@ function handleOpenOrCreateTournament({ forceShuffle = false } = {}) {
     return;
   }
 
-  const isCreatingNew = !state.tournament || forceShuffle;
-  if (isCreatingNew) {
-    sound.init();
-    sound.playFormation();
-    lastBracketSnapshot = null;
-    generateAndSaveTournament({ shuffle: true });
-    showToast(`${state.teams.length}チームをランダムに振り分けてトーナメント表を生成しました！`);
+  if (!state.tournament || forceShuffle) {
+    createTournamentWithMode(mode);
+    return;
   }
   switchView('tournament');
-  if (isCreatingNew && dom.tournamentBracketMount) {
-    const latestState = store.getState();
-    lastBracketSnapshot = captureBracketAnimationSnapshot(latestState.tournament);
-    animation.playTournamentCreation(dom.tournamentBracketMount, latestState.teams);
-  }
 }
 
 function setStageTarget(step, team) {
@@ -1542,43 +1588,55 @@ async function initApp() {
     dom.tabViewDraft.addEventListener('click', () => switchView('draft'));
   }
   if (dom.tabViewTournament) {
-    dom.tabViewTournament.addEventListener('click', () => {
-      const state = store.getState();
-      if (!state.tournament && state.teams.length >= 2 && !isReadOnly()) {
-        handleOpenOrCreateTournament({ forceShuffle: true });
-      } else {
-        switchView('tournament');
-      }
-    });
+    dom.tabViewTournament.addEventListener('click', () => switchView('tournament'));
   }
   if (dom.btnOpenTournament) {
     dom.btnOpenTournament.addEventListener('click', () => {
       if (activeView === 'tournament') {
         switchView('draft');
-      } else {
-        handleOpenOrCreateTournament({ forceShuffle: false });
+        return;
       }
+      const state = store.getState();
+      if (state.teams.length < 2 && !state.tournament) {
+        showToast('トーナメントを作成するには2チーム以上必要です');
+        return;
+      }
+      switchView('tournament');
     });
   }
   if (dom.btnStageCreateTournament) {
     dom.btnStageCreateTournament.addEventListener('click', (e) => {
       e.stopPropagation();
-      handleOpenOrCreateTournament({ forceShuffle: false });
+      handleOpenOrCreateTournament({ forceShuffle: false, mode: 'random' });
     });
   }
-  if (dom.btnShuffleTournament) {
-    dom.btnShuffleTournament.addEventListener('click', () => {
-      if (isReadOnly()) return;
-      const state = store.getState();
-      if (!state.teams || state.teams.length < 2) return;
-      const hasProgress = state.tournament && Object.values(state.tournament.matches || {}).some(
-        m => !m.isAutoResolved && m.status === 'completed'
-      );
-      if (hasProgress && !confirm('進行中の試合結果があります。再シャッフルすると試合結果がリセットされますがよろしいですか？')) {
-        return;
-      }
-      handleOpenOrCreateTournament({ forceShuffle: true });
+  if (dom.btnStageCreateTournamentAlpha) {
+    dom.btnStageCreateTournamentAlpha.addEventListener('click', (e) => {
+      e.stopPropagation();
+      handleOpenOrCreateTournament({ forceShuffle: true, mode: 'alphabetical' });
     });
+  }
+  const confirmAndRecreateTournament = (mode) => {
+    if (isReadOnly()) return;
+    const state = store.getState();
+    if (!state.teams || state.teams.length < 2) {
+      showToast('トーナメントを作成するには2チーム以上必要です');
+      return;
+    }
+    const hasProgress = state.tournament && Object.values(state.tournament.matches || {}).some(
+      m => !m.isAutoResolved && m.status === 'completed'
+    );
+    const label = mode === 'alphabetical' ? 'アルファベット順 (A→Z) に並べ替える' : '再シャッフルする';
+    if (hasProgress && !confirm(`進行中の試合結果があります。${label}と試合結果がリセットされますがよろしいですか？`)) {
+      return;
+    }
+    createTournamentWithMode(mode);
+  };
+  if (dom.btnShuffleTournament) {
+    dom.btnShuffleTournament.addEventListener('click', () => confirmAndRecreateTournament('random'));
+  }
+  if (dom.btnAlphaTournament) {
+    dom.btnAlphaTournament.addEventListener('click', () => confirmAndRecreateTournament('alphabetical'));
   }
   if (dom.btnResetTournamentScores) {
     dom.btnResetTournamentScores.addEventListener('click', () => {
@@ -1837,6 +1895,12 @@ async function initApp() {
 
     dom.tournamentBracketMount.addEventListener('click', (e) => {
       if (isReadOnly()) return;
+      const createBtn = e.target.closest('[data-create-tournament]');
+      if (createBtn) {
+        e.stopPropagation();
+        createTournamentWithMode(createBtn.dataset.createTournament);
+        return;
+      }
       // マッチカード上の「⚡ 空き台自動設定」ボタン
       const autoBtn = e.target.closest('.b-station-auto-btn[data-auto-station-match]');
       if (autoBtn) {

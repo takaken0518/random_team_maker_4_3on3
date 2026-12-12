@@ -2662,7 +2662,9 @@ body.hide-fighter .player-row {
 /* ステージ完了時のトーナメント作成CTA */
 .stage-tournament-cta {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
+  gap: 10px;
   margin-top: 12px;
   padding-top: 12px;
   border-top: 1px solid rgba(61, 255, 168, 0.18);
@@ -3330,6 +3332,14 @@ body.hide-fighter .player-row {
   color: var(--text-sub);
 }
 
+.b-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 18px;
+}
+
 /* OBS トーナメント単体ページ (bracket.html) */
 body.obs-bracket-page {
   min-height: 100vh;
@@ -3948,6 +3958,10 @@ body.obs-bracket-page {
     line-height: 1.25;
   }
 
+  .tournament-toolbar-actions > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
   /* 優勝バナー */
   .b-champion-banner {
     padding: 12px 14px;
@@ -4098,6 +4112,10 @@ body.obs-bracket-page {
 @media (max-width: 380px) {
   .tournament-toolbar-actions {
     grid-template-columns: 1fr;
+  }
+
+  .tournament-toolbar-actions > :last-child:nth-child(odd) {
+    grid-column: auto;
   }
 
   .b-round-col {
@@ -4792,6 +4810,8 @@ body.is-readonly #btn-undo,
 body.is-readonly #btn-open-participants,
 body.is-readonly #btn-reset,
 body.is-readonly #btn-shuffle-tournament,
+body.is-readonly #btn-alpha-tournament,
+body.is-readonly #btn-stage-create-tournament-alpha,
 body.is-readonly #btn-reset-tournament-scores,
 body.is-readonly .station-stream-select-wrap,
 body.is-readonly #btn-toggle-auto-station,

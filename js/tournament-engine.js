@@ -81,34 +81,86 @@ function buildLoserDropOrder(count, roundIndex) {
 }
 
 /**
+ * チーム配列からアルファベット順（A→Z, AA, AB...）のチームインデックス配列を返す
+ */
+export function getAlphabeticalTeamIndices(teams = []) {
+  if (!Array.isArray(teams)) return [];
+  return teams
+    .map((team, idx) => ({
+      idx,
+      letter: String(team?.letter ?? '').trim().toUpperCase(),
+    }))
+    .sort((a, b) => {
+      if (a.letter && b.letter) {
+        if (a.letter.length !== b.letter.length) {
+          return a.letter.length - b.letter.length;
+        }
+        const cmp = a.letter.localeCompare(b.letter, 'en');
+        if (cmp !== 0) return cmp;
+      } else if (a.letter || b.letter) {
+        return a.letter ? -1 : 1;
+      }
+      return a.idx - b.idx;
+    })
+    .map(item => item.idx);
+}
+
+/**
  * チーム一覧からダブルイリミネーション・ブラケット構造を構築する
  * @param {Array} teams - state.teams
- * @param {{ shuffle?: boolean, seedTeamIndices?: Array<number> }} options
+ * @param {{ shuffle?: boolean, order?: 'random'|'alphabetical'|'custom'|null, seedTeamIndices?: Array<number>|null, initialSlots?: Array|null }} options
  */
-export function createDoubleEliminationTournament(teams, { shuffle = true, seedTeamIndices = null } = {}) {
+export function createDoubleEliminationTournament(teams, {
+  shuffle = true,
+  order = null,
+  seedTeamIndices = null,
+  initialSlots: customInitialSlots = null,
+} = {}) {
   const count = teams ? teams.length : 0;
   if (count < 2) return null;
 
   const size = nextPowerOfTwo(count);
   const k = Math.round(Math.log2(size)); // Winners ラウンド数
 
-  // 参加チームの並び順（ランダムまたは指定順）
-  let orderedIndices = seedTeamIndices && seedTeamIndices.length === count
-    ? [...seedTeamIndices]
-    : Array.from({ length: count }, (_, i) => i);
-  if (shuffle && !seedTeamIndices) {
-    orderedIndices = shuffleArray(orderedIndices);
-  }
+  const hasCustomSlots = Array.isArray(customInitialSlots) && customInitialSlots.length === size;
+  const hasSeedIndices = Array.isArray(seedTeamIndices) && seedTeamIndices.length === count;
+  const effectiveOrder = hasCustomSlots || hasSeedIndices
+    ? (order === 'random' || order === 'alphabetical' ? order : 'custom')
+    : (order === 'alphabetical' || order === 'random' ? order : (shuffle ? 'random' : 'alphabetical'));
 
-  // 標準シード枠に配置（seedNum <= count なら実チーム、それ以外は BYE）
-  const seedOrder = generateSeedOrder(size);
-  const initialSlots = seedOrder.map((seedNum) => {
-    if (seedNum <= count) {
-      const teamIndex = orderedIndices[seedNum - 1];
-      return { type: 'TEAM', teamIndex, seed: seedNum };
+  let initialSlots;
+  let orderedIndices;
+
+  if (hasCustomSlots) {
+    initialSlots = customInitialSlots.map(slot => (
+      slot && slot.type === 'TEAM' && typeof slot.teamIndex === 'number'
+        ? { type: 'TEAM', teamIndex: slot.teamIndex, seed: slot.seed ?? null }
+        : { type: 'BYE', teamIndex: null, seed: null }
+    ));
+    orderedIndices = initialSlots
+      .filter(s => s.type === 'TEAM')
+      .map(s => s.teamIndex);
+  } else {
+    // 参加チームの並び順（指定順 / アルファベット順 / ランダム）
+    if (hasSeedIndices) {
+      orderedIndices = [...seedTeamIndices];
+    } else if (effectiveOrder === 'alphabetical') {
+      orderedIndices = getAlphabeticalTeamIndices(teams);
+    } else {
+      orderedIndices = shuffleArray(Array.from({ length: count }, (_, i) => i));
     }
-    return { type: 'BYE', teamIndex: null, seed: null };
-  });
+
+    // 標準シード枠で BYE 位置を均等分散させつつ、実チーム枠へ上から順番に配置する
+    const seedOrder = generateSeedOrder(size);
+    let teamCursor = 0;
+    initialSlots = seedOrder.map((seedNum) => {
+      if (seedNum <= count) {
+        const teamIndex = orderedIndices[teamCursor++];
+        return { type: 'TEAM', teamIndex, seed: seedNum };
+      }
+      return { type: 'BYE', teamIndex: null, seed: null };
+    });
+  }
 
   const matches = {};
   const winnersRounds = [];
@@ -339,6 +391,7 @@ export function createDoubleEliminationTournament(teams, { shuffle = true, seedT
     createdAt: Date.now(),
     teamCount: count,
     bracketSize: size,
+    seedMode: effectiveOrder,
     seedTeamIndices: orderedIndices,
     winnersRounds,
     losersRounds,
@@ -844,10 +897,10 @@ export function autoAssignFreeStationsInPlace(tournament, stations = [], { rebal
 /**
  * ストアに新しいダブルイリミネーション・トーナメントを生成・保存する
  */
-export function generateAndSaveTournament({ shuffle = true } = {}) {
+export function generateAndSaveTournament({ shuffle = true, order = null } = {}) {
   const state = store.getState();
   if (!state.teams || state.teams.length < 2) return null;
-  const tournament = createDoubleEliminationTournament(state.teams, { shuffle });
+  const tournament = createDoubleEliminationTournament(state.teams, { shuffle, order });
   if (state.settings?.autoAssignStations) {
     autoAssignFreeStationsInPlace(tournament, state.settings.stations);
   }
@@ -894,9 +947,18 @@ export function resetTournamentResults() {
   const state = store.getState();
   const t = state.tournament;
   if (!t || !state.teams || state.teams.length < 2) return null;
+  const r1Slots = [];
+  for (const r1Id of (t.winnersRounds?.[0]?.matchIds || [])) {
+    const m = t.matches?.[r1Id];
+    if (!m) continue;
+    r1Slots.push(m.sourceA ? { ...m.sourceA } : { type: 'BYE', teamIndex: null, seed: null });
+    r1Slots.push(m.sourceB ? { ...m.sourceB } : { type: 'BYE', teamIndex: null, seed: null });
+  }
   const fresh = createDoubleEliminationTournament(state.teams, {
     shuffle: false,
+    order: t.seedMode || null,
     seedTeamIndices: t.seedTeamIndices,
+    initialSlots: r1Slots.length === t.bracketSize ? r1Slots : null,
   });
   if (state.settings?.autoAssignStations) {
     autoAssignFreeStationsInPlace(fresh, state.settings.stations);
