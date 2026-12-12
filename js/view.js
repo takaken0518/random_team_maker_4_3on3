@@ -10,7 +10,10 @@
  */
 
 import { decodeShareSnapshot, parseViewerHashOrSearch } from './share-codec.js';
-import { renderTournamentBracket, renderBracketConnectors } from './bracket-renderer.js';
+import {
+  renderTournamentBracket, renderBracketConnectors,
+  openResultModal, isResultModalOpen, syncResultModalIfOpen,
+} from './bracket-renderer.js';
 import { getStationOccupancy, isMatchPlayable } from './tournament-engine.js';
 import { watchPublicSession } from './session-sync.js';
 
@@ -426,6 +429,7 @@ function renderTournamentView() {
       renderBracketConnectors(dom.bracketMount, tournament, teams, null);
     });
   }
+  syncResultModalIfOpen(tournament, teams);
 }
 
 function applyTournamentSearchHighlight() {
@@ -1060,7 +1064,19 @@ function initViewer() {
     });
   }
 
+  if (dom.bracketMount) {
+    dom.bracketMount.addEventListener('click', (e) => {
+      const resultTrigger = e.target.closest('[data-open-result-modal], .b-champion-banner');
+      if (!resultTrigger) return;
+      const selectedText = window.getSelection?.()?.toString();
+      if (selectedText && !e.target.closest('[data-open-result-modal]')) return;
+      e.stopPropagation();
+      openResultModal(viewerState.tournament, viewerState.teams);
+    });
+  }
+
   window.addEventListener('keydown', (e) => {
+    if (isResultModalOpen()) return;
     if (e.key === 'Escape' && dom.formationOverlay?.classList.contains('is-active')) {
       e.preventDefault();
       closeTeamDetailModal();

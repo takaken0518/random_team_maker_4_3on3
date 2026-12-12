@@ -20,6 +20,7 @@ import {
 import {
   renderTournamentBracket, encodeTournamentSnapshot, decodeTournamentSnapshot,
   captureBracketAnimationSnapshot, applyBracketProgressionAnimations, renderBracketConnectors,
+  openResultModal, isResultModalOpen, syncResultModalIfOpen,
 } from './bracket-renderer.js';
 import { animation } from './animation.js';
 
@@ -161,6 +162,7 @@ function render() {
     if (champTeam) animation.playChampionCelebration(champTeam);
   }
   lastBracketSnapshot = captureBracketAnimationSnapshot(tournament);
+  syncResultModalIfOpen(tournament, teams);
 }
 
 async function init() {
@@ -302,6 +304,16 @@ async function init() {
   });
 
   dom.mount.addEventListener('click', (e) => {
+    const resultTrigger = e.target.closest('[data-open-result-modal], .b-champion-banner');
+    if (resultTrigger) {
+      const selectedText = window.getSelection?.()?.toString();
+      if (!selectedText || e.target.closest('[data-open-result-modal]')) {
+        e.stopPropagation();
+        const { tournament, teams } = resolveTournamentData(store.getState());
+        openResultModal(tournament, teams);
+        return;
+      }
+    }
     if (!isInteractive || !sessionSync.canEdit()) return;
 
     const autoBtn = e.target.closest('.b-station-auto-btn[data-auto-station-match]');
@@ -416,6 +428,7 @@ async function init() {
   });
 
   window.addEventListener('keydown', (e) => {
+    if (isResultModalOpen()) return;
     if (e.key === 'h' || e.key === 'H') {
       dom.helperBar.classList.toggle('is-hidden');
     }

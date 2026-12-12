@@ -790,6 +790,7 @@ export function getReadyMatchPriority(match) {
 }
 
 const BRACKET_PRIORITY_ORDER = { winners: 0, losers: 1, finals: 2 };
+const STREAM_BRACKET_PRIORITY_ORDER = { winners: 0, finals: 1, losers: 2 };
 
 function compareReadyMatches(a, b) {
   const pa = getReadyMatchPriority(a);
@@ -805,13 +806,23 @@ function compareReadyMatches(a, b) {
 }
 
 /**
+ * 配信台向けの進行可能マッチ優先度比較（Winners → Finals → Losers の順で優先）
+ */
+export function compareStreamReadyMatches(a, b) {
+  const ba = STREAM_BRACKET_PRIORITY_ORDER[a?.bracket] ?? 9;
+  const bb = STREAM_BRACKET_PRIORITY_ORDER[b?.bracket] ?? 9;
+  if (ba !== bb) return ba - bb;
+  return compareReadyMatches(a, b);
+}
+
+/**
  * 対戦台が未設定の進行可能 (`ready`) マッチを優先度順に取得
  */
-export function getUnassignedReadyMatches(tournament) {
+export function getUnassignedReadyMatches(tournament, { preferWinners = false } = {}) {
   if (!tournament || !tournament.matches) return [];
   return Object.values(tournament.matches)
     .filter(m => m && m.status === 'ready' && !m.stationId)
-    .sort(compareReadyMatches);
+    .sort(preferWinners ? compareStreamReadyMatches : compareReadyMatches);
 }
 
 /**
@@ -844,14 +855,20 @@ export function autoAssignFreeStationsInPlace(tournament, stations = [], { rebal
   const list = Array.isArray(stations) ? stations : [];
   const assigned = [];
 
-  // Step 1: 未割当の ready 試合を配信台優先で空き台へ割り当てる
+  // Step 1: 未割当の ready 試合を配信台優先（配信台は Winners 優先）で空き台へ割り当てる
   const { autoFreeStations } = getStationOccupancy(tournament, list);
-  const waitingMatches = getUnassignedReadyMatches(tournament);
-  if (autoFreeStations.length > 0 && waitingMatches.length > 0) {
-    const count = Math.min(autoFreeStations.length, waitingMatches.length);
-    for (let i = 0; i < count; i++) {
-      const st = autoFreeStations[i];
-      const match = waitingMatches[i];
+  const remainingMatches = getUnassignedReadyMatches(tournament);
+  if (autoFreeStations.length > 0 && remainingMatches.length > 0) {
+    for (const st of autoFreeStations) {
+      if (remainingMatches.length === 0) break;
+      const cmp = st.kind === 'stream' ? compareStreamReadyMatches : compareReadyMatches;
+      let bestIdx = 0;
+      for (let i = 1; i < remainingMatches.length; i++) {
+        if (cmp(remainingMatches[i], remainingMatches[bestIdx]) < 0) {
+          bestIdx = i;
+        }
+      }
+      const [match] = remainingMatches.splice(bestIdx, 1);
       match.stationId = st.id;
       assigned.push({
         matchId: match.id,
@@ -873,7 +890,7 @@ export function autoAssignFreeStationsInPlace(tournament, stations = [], { rebal
           const aZero = (a.scoreA ?? 0) === 0 && (a.scoreB ?? 0) === 0;
           const bZero = (b.scoreA ?? 0) === 0 && (b.scoreB ?? 0) === 0;
           if (aZero !== bZero) return aZero ? -1 : 1;
-          return compareReadyMatches(a, b);
+          return compareStreamReadyMatches(a, b);
         });
 
       const moveCount = Math.min(freeStreamStations.length, movableMatches.length);
@@ -1069,7 +1086,12 @@ export function autoAssignStationToMatch(matchId) {
   if (autoFreeStations.length === 0) {
     return { ok: false, reason: 'no_free_station' };
   }
-  const station = autoFreeStations[0];
+  const hasWaitingWinnersOrFinals = match.bracket === 'losers' && Object.values(tournament.matches).some(
+    m => m && m.id !== match.id && m.status === 'ready' && !m.stationId && (m.bracket === 'winners' || m.bracket === 'finals')
+  );
+  const station = hasWaitingWinnersOrFinals
+    ? (autoFreeStations.find(st => st.kind !== 'stream') || autoFreeStations[0])
+    : autoFreeStations[0];
   match.stationId = station.id;
   store.setState({ tournament });
   return { ok: true, tournament, match, station };
@@ -1093,7 +1115,7 @@ export function assignNextMatchToStation(stationId) {
   if (occupiedMap.has(station.id)) {
     return { ok: false, reason: 'station_occupied' };
   }
-  const waiting = getUnassignedReadyMatches(tournament);
+  const waiting = getUnassignedReadyMatches(tournament, { preferWinners: station.kind === 'stream' });
   if (waiting.length === 0) {
     return { ok: false, reason: 'no_waiting_match' };
   }

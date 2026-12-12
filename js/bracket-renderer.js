@@ -338,8 +338,13 @@ function renderChampionBanner(tournament, teams) {
   const members = formatTeamMembers(champ);
 
   return `
-    <div class="b-champion-banner panel" style="--team-color:${champ.color}">
-      <div class="b-champ-crown">🏆 GRAND CHAMPION</div>
+    <div class="b-champion-banner panel is-zoomable" data-result-banner="true" style="--team-color:${champ.color}">
+      <div class="b-champ-header-row">
+        <div class="b-champ-crown">🏆 GRAND CHAMPION</div>
+        <button type="button" class="btn btn-accent btn-sm b-result-zoom-btn" data-open-result-modal="true" aria-label="リザルト画面を拡大表示">
+          ⤢ 拡大表示
+        </button>
+      </div>
       <div class="b-champ-main">
         <span class="b-champ-emblem">${escapeHtml(champ.letter)}</span>
         <div class="b-champ-text">
@@ -1009,4 +1014,331 @@ export function renderBracketConnectors(mountEl, tournament, teams = [], prevSna
 
     svgEl.innerHTML = basePaths.join('') + activePaths.join('');
   });
+}
+
+/* ==========================================================================
+   リザルト拡大モーダル（全画面共通・リアルタイム同期対応）
+   ========================================================================== */
+
+const RESULT_ZOOM_MIN = 0.7;
+const RESULT_ZOOM_MAX = 1.6;
+const RESULT_ZOOM_STEP = 0.1;
+
+const resultModalState = {
+  overlayEl: null,
+  scale: 1,
+  lastFocused: null,
+  keyHandlerAttached: false,
+  fullscreenListenerAttached: false,
+};
+
+function renderResultMemberChips(team) {
+  if (!team || !Array.isArray(team.slots)) return '';
+  const chips = team.slots
+    .filter(s => s?.player?.name)
+    .map(s => {
+      const name = escapeHtml(s.player.name);
+      const fighter = s.player.fighter
+        ? `<span class="rz-member-fighter">${escapeHtml(s.player.fighter)}</span>`
+        : '';
+      return `<span class="rz-member-chip"><span class="rz-member-name">${name}</span>${fighter}</span>`;
+    })
+    .join('');
+  return chips || '<span class="rz-member-empty">メンバー未確定</span>';
+}
+
+/**
+ * 拡大リザルト画面の本文HTMLを構築
+ */
+export function renderResultModalBodyHtml(tournament, teams = []) {
+  const standings = computeStandings(tournament);
+  if (!standings || standings.length === 0) return '';
+
+  const champEntry = standings.find(s => s.rank === 1) || standings[0];
+  const champTeam = teams[champEntry.teamIndex];
+
+  const heroHtml = champTeam ? `
+    <section class="rz-champion-hero" style="--team-color:${escapeHtml(champTeam.color || '#ffc23d')}">
+      <div class="rz-hero-kicker">🏆 1ST PLACE // GRAND CHAMPION</div>
+      <div class="rz-hero-main">
+        <div class="rz-hero-emblem">${escapeHtml(champTeam.letter || '★')}</div>
+        <div class="rz-hero-info">
+          <div class="rz-hero-name">${escapeHtml(champTeam.name)}</div>
+          <div class="rz-hero-members">${renderResultMemberChips(champTeam)}</div>
+        </div>
+      </div>
+    </section>` : '';
+
+  const podiumEntries = standings.filter(s => s.rank === 2 || s.rank === 3);
+  const podiumHtml = podiumEntries.length > 0 ? `
+    <section class="rz-podium-grid ${podiumEntries.length === 1 ? 'is-single' : ''}" aria-label="上位入賞チーム">
+      ${podiumEntries.map(s => {
+        const t = teams[s.teamIndex];
+        if (!t) return '';
+        const rankLabel = s.rank === 2 ? '🥈 2ND PLACE // 準優勝' : '🥉 3RD PLACE // 3位';
+        return `
+          <article class="rz-podium-card is-rank-${s.rank}" style="--team-color:${escapeHtml(t.color || '#00e5ff')}">
+            <div class="rz-podium-rank">${rankLabel}</div>
+            <div class="rz-podium-team-row">
+              <span class="rz-podium-emblem">${escapeHtml(t.letter || '')}</span>
+              <span class="rz-podium-name">${escapeHtml(t.name)}</span>
+            </div>
+            <div class="rz-podium-members">${renderResultMemberChips(t)}</div>
+          </article>`;
+      }).join('')}
+    </section>` : '';
+
+  const otherEntries = standings.filter(s => s.rank >= 4);
+  const othersHtml = otherEntries.length > 0 ? `
+    <section class="rz-others-section" aria-label="4位以降の最終順位">
+      <div class="rz-others-title">ALL STANDINGS // 4位以降</div>
+      <ol class="rz-others-grid">
+        ${otherEntries.map(s => {
+          const t = teams[s.teamIndex];
+          if (!t) return '';
+          return `
+            <li class="rz-other-row" style="--team-color:${escapeHtml(t.color || '#00e5ff')}">
+              <span class="rz-other-rank">${s.rank}位</span>
+              <span class="rz-other-emblem">${escapeHtml(t.letter || '')}</span>
+              <div class="rz-other-info">
+                <div class="rz-other-name">${escapeHtml(t.name)}</div>
+                <div class="rz-other-members">${renderResultMemberChips(t)}</div>
+              </div>
+            </li>`;
+        }).join('')}
+      </ol>
+    </section>` : '';
+
+  return `${heroHtml}${podiumHtml}${othersHtml}`;
+}
+
+function setResultModalScale(nextScale) {
+  const overlay = resultModalState.overlayEl;
+  const clamped = Math.round(Math.min(RESULT_ZOOM_MAX, Math.max(RESULT_ZOOM_MIN, nextScale)) * 10) / 10;
+  resultModalState.scale = clamped;
+  if (!overlay) return;
+
+  const bodyEl = overlay.querySelector('#rz-body');
+  if (bodyEl) {
+    bodyEl.style.setProperty('--rz-scale', String(clamped));
+  }
+  const labelEl = overlay.querySelector('#rz-zoom-label');
+  if (labelEl) {
+    labelEl.textContent = `${Math.round(clamped * 100)}%`;
+  }
+  const zoomOutBtn = overlay.querySelector('[data-rz-action="zoom-out"]');
+  const zoomInBtn = overlay.querySelector('[data-rz-action="zoom-in"]');
+  if (zoomOutBtn) zoomOutBtn.disabled = clamped <= RESULT_ZOOM_MIN;
+  if (zoomInBtn) zoomInBtn.disabled = clamped >= RESULT_ZOOM_MAX;
+}
+
+function updateResultFullscreenButton() {
+  const overlay = resultModalState.overlayEl;
+  if (!overlay) return;
+  const btn = overlay.querySelector('#rz-fullscreen-btn');
+  if (!btn) return;
+  const isFs = document.fullscreenElement === overlay;
+  btn.textContent = isFs ? '🗗 全画面解除' : '⛶ 全画面';
+}
+
+function updateResultModalContent(overlay, tournament, teams, standings) {
+  const bodyEl = overlay.querySelector('#rz-body');
+  if (bodyEl) {
+    bodyEl.innerHTML = renderResultModalBodyHtml(tournament, teams);
+  }
+  const countBadge = overlay.querySelector('#rz-count-badge');
+  if (countBadge) {
+    countBadge.textContent = `${standings.length} TEAMS`;
+  }
+}
+
+function trapResultModalFocus(e, overlay) {
+  const focusables = Array.from(
+    overlay.querySelectorAll('button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')
+  ).filter(el => el.offsetParent !== null);
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function ensureResultOverlay() {
+  if (resultModalState.overlayEl && document.body.contains(resultModalState.overlayEl)) {
+    return resultModalState.overlayEl;
+  }
+
+  const existing = document.getElementById('result-zoom-overlay');
+  if (existing) {
+    resultModalState.overlayEl = existing;
+    return existing;
+  }
+
+  const overlay = document.createElement('div');
+  overlay.id = 'result-zoom-overlay';
+  overlay.className = 'result-zoom-overlay';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-labelledby', 'result-zoom-title');
+  overlay.setAttribute('aria-hidden', 'true');
+
+  const fsBtnHtml = document.fullscreenEnabled
+    ? `<button type="button" class="btn btn-secondary btn-sm" data-rz-action="fullscreen" id="rz-fullscreen-btn">⛶ 全画面</button>`
+    : '';
+
+  overlay.innerHTML = `
+    <div class="rz-modal panel">
+      <header class="rz-header">
+        <div class="rz-header-title-wrap">
+          <div class="rz-kicker">TOURNAMENT FINAL RESULT // DOUBLE ELIMINATION</div>
+          <div class="rz-title-row">
+            <h2 class="rz-title" id="result-zoom-title">FINAL STANDINGS</h2>
+            <span class="rz-count-badge" id="rz-count-badge">0 TEAMS</span>
+          </div>
+        </div>
+        <div class="rz-header-actions">
+          <div class="rz-zoom-controls" role="group" aria-label="表示倍率">
+            <button type="button" class="btn btn-secondary btn-sm rz-zoom-btn" data-rz-action="zoom-out" title="縮小 (-)" aria-label="縮小">−</button>
+            <button type="button" class="btn btn-secondary btn-sm rz-zoom-reset-btn" data-rz-action="zoom-reset" id="rz-zoom-label" title="100%に戻す (0)">100%</button>
+            <button type="button" class="btn btn-secondary btn-sm rz-zoom-btn" data-rz-action="zoom-in" title="拡大 (+)" aria-label="拡大">＋</button>
+          </div>
+          ${fsBtnHtml}
+          <button type="button" class="modal-close-btn rz-close-btn" data-rz-action="close" aria-label="閉じる">&times;</button>
+        </div>
+      </header>
+      <div class="rz-body" id="rz-body"></div>
+      <footer class="rz-footer">
+        <span class="rz-footer-hint">ショートカット: + / − で拡大縮小 ・ 0 で100% ・ Esc で閉じる</span>
+        <button type="button" class="btn btn-primary btn-sm" data-rz-action="close">閉じる (Esc)</button>
+      </footer>
+    </div>`;
+
+  document.body.appendChild(overlay);
+  resultModalState.overlayEl = overlay;
+
+  overlay.addEventListener('click', (e) => {
+    if (!e.target.closest('.rz-modal')) {
+      closeResultModal();
+      return;
+    }
+    const actionBtn = e.target.closest('[data-rz-action]');
+    if (!actionBtn) return;
+    const action = actionBtn.dataset.rzAction;
+    if (action === 'close') {
+      closeResultModal();
+    } else if (action === 'zoom-in') {
+      setResultModalScale(resultModalState.scale + RESULT_ZOOM_STEP);
+    } else if (action === 'zoom-out') {
+      setResultModalScale(resultModalState.scale - RESULT_ZOOM_STEP);
+    } else if (action === 'zoom-reset') {
+      setResultModalScale(1);
+    } else if (action === 'fullscreen') {
+      if (document.fullscreenElement === overlay) {
+        document.exitFullscreen?.().catch(() => {});
+      } else {
+        overlay.requestFullscreen?.().catch(() => {});
+      }
+    }
+  });
+
+  if (!resultModalState.fullscreenListenerAttached) {
+    resultModalState.fullscreenListenerAttached = true;
+    document.addEventListener('fullscreenchange', updateResultFullscreenButton);
+  }
+
+  if (!resultModalState.keyHandlerAttached) {
+    resultModalState.keyHandlerAttached = true;
+    window.addEventListener('keydown', (e) => {
+      if (!isResultModalOpen()) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (document.fullscreenElement === resultModalState.overlayEl) {
+          document.exitFullscreen?.().catch(() => {});
+        } else {
+          closeResultModal();
+        }
+        return;
+      }
+      if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        e.stopPropagation();
+        setResultModalScale(resultModalState.scale + RESULT_ZOOM_STEP);
+        return;
+      }
+      if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        e.stopPropagation();
+        setResultModalScale(resultModalState.scale - RESULT_ZOOM_STEP);
+        return;
+      }
+      if (e.key === '0') {
+        e.preventDefault();
+        e.stopPropagation();
+        setResultModalScale(1);
+        return;
+      }
+      if (e.key === 'Tab') {
+        e.stopPropagation();
+        trapResultModalFocus(e, resultModalState.overlayEl);
+        return;
+      }
+      e.stopPropagation();
+    }, true);
+  }
+
+  return overlay;
+}
+
+export function isResultModalOpen() {
+  return Boolean(resultModalState.overlayEl && resultModalState.overlayEl.classList.contains('is-active'));
+}
+
+export function openResultModal(tournament, teams = []) {
+  const standings = computeStandings(tournament);
+  if (!standings || standings.length === 0) return false;
+  const overlay = ensureResultOverlay();
+  if (!isResultModalOpen()) {
+    resultModalState.lastFocused = document.activeElement;
+  }
+  updateResultModalContent(overlay, tournament, teams, standings);
+  setResultModalScale(resultModalState.scale);
+  updateResultFullscreenButton();
+  overlay.classList.remove('is-leaving');
+  overlay.classList.add('is-active');
+  overlay.setAttribute('aria-hidden', 'false');
+  requestAnimationFrame(() => {
+    overlay.querySelector('.rz-close-btn')?.focus();
+  });
+  return true;
+}
+
+export function closeResultModal() {
+  const overlay = resultModalState.overlayEl;
+  if (!overlay || !overlay.classList.contains('is-active')) return false;
+  if (document.fullscreenElement === overlay && document.exitFullscreen) {
+    document.exitFullscreen().catch(() => {});
+  }
+  overlay.classList.remove('is-active', 'is-leaving');
+  overlay.setAttribute('aria-hidden', 'true');
+  if (resultModalState.lastFocused && typeof resultModalState.lastFocused.focus === 'function') {
+    resultModalState.lastFocused.focus();
+  }
+  resultModalState.lastFocused = null;
+  return true;
+}
+
+export function syncResultModalIfOpen(tournament, teams = []) {
+  if (!isResultModalOpen()) return;
+  const standings = computeStandings(tournament);
+  if (!standings || standings.length === 0) {
+    closeResultModal();
+    return;
+  }
+  updateResultModalContent(resultModalState.overlayEl, tournament, teams, standings);
 }

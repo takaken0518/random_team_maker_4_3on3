@@ -32,6 +32,7 @@ import {
 import {
   renderTournamentBracket, renderStationChips, encodeTournamentSnapshot,
   captureBracketAnimationSnapshot, applyBracketProgressionAnimations, renderBracketConnectors,
+  openResultModal, isResultModalOpen, syncResultModalIfOpen,
 } from './bracket-renderer.js';
 import { buildViewerUrl } from './share-codec.js';
 import { renderQrSvg, renderQrDataUrl } from './qr-code.js';
@@ -584,6 +585,7 @@ function renderTournamentSection(state) {
   }
   renderBracketConnectors(dom.tournamentBracketMount, t, state.teams, prevSnap);
   lastBracketSnapshot = captureBracketAnimationSnapshot(t);
+  syncResultModalIfOpen(t, state.teams);
 }
 
 function createTournamentWithMode(mode = 'random') {
@@ -1894,6 +1896,16 @@ async function initApp() {
     });
 
     dom.tournamentBracketMount.addEventListener('click', (e) => {
+      const resultTrigger = e.target.closest('[data-open-result-modal], .b-champion-banner');
+      if (resultTrigger) {
+        const selectedText = window.getSelection?.()?.toString();
+        if (!selectedText || e.target.closest('[data-open-result-modal]')) {
+          e.stopPropagation();
+          const latest = store.getState();
+          openResultModal(latest.tournament, latest.teams);
+          return;
+        }
+      }
       if (isReadOnly()) return;
       const createBtn = e.target.closest('[data-create-tournament]');
       if (createBtn) {
@@ -2827,6 +2839,7 @@ async function initApp() {
 
   // キーボード
   window.addEventListener('keydown', (e) => {
+    if (isResultModalOpen()) return;
     if (isModalOpen()) {
       if (e.key === 'Escape') {
         if (dom.modalQrZoom?.classList.contains('is-active')) { closeQrZoomModal(); return; }
