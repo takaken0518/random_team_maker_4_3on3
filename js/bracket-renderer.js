@@ -2,7 +2,7 @@
  * bracket-renderer.js - ダブルイリミネーション・トーナメント表のHTML描画とインタラクション補助
  */
 
-import { getStationOccupancy, computeStandings } from './tournament-engine.js';
+import { getStationOccupancy, computeStandings, isMatchPlayable, unwrapByeSource } from './tournament-engine.js';
 
 function escapeHtml(str) {
   return String(str ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -18,12 +18,12 @@ function formatTeamMembers(team) {
 }
 
 /**
- * そのスロットが初期シード入れ替え（ドラッグ＆ドロップ）可能か判定
+ * そのスロットが初期シード配置（W-R1、またはW-R1不戦勝でW-R2に直接登場した枠）か判定
  */
-function canSwapSeedSlot(match, slotKey, matches) {
+function isInitialSeedSlot(match, slotKey, matches) {
   if (!match) return false;
   if (match.bracket === 'winners' && match.round === 1) return true;
-  // W-R2 でも、親の W-R1 が BYE 自動進出だった枠なら入れ替え可能にする
+  // W-R2 でも、親の W-R1 が BYE 自動進出だった枠なら初期シード枠とみなす
   const src = slotKey === 'A' ? match.sourceA : match.sourceB;
   if (src && src.type === 'WINNER_OF' && matches) {
     const parent = matches[src.matchId];
@@ -35,6 +35,13 @@ function canSwapSeedSlot(match, slotKey, matches) {
 }
 
 /**
+ * そのスロットが初期シード入れ替え（ドラッグ＆ドロップ）可能か判定
+ */
+function canSwapSeedSlot(match, slotKey, matches) {
+  return isInitialSeedSlot(match, slotKey, matches);
+}
+
+/**
  * 1つのスロット行（上段 A または 下段 B）を描画
  */
 function renderMatchSlot(match, slotKey, teams, interactive, matches) {
@@ -42,16 +49,24 @@ function renderMatchSlot(match, slotKey, teams, interactive, matches) {
   const score = slotKey === 'A' ? (match.scoreA ?? 0) : (match.scoreB ?? 0);
   const isReadyOrCompleted = match.status === 'ready' || match.status === 'completed';
   const canInteract = interactive && !match.isAutoResolved && match.status !== 'inactive' && isReadyOrCompleted;
+  const isInitialSeed = isInitialSeedSlot(match, slotKey, matches);
   const isSwappable = interactive && canSwapSeedSlot(match, slotKey, matches);
   const swapAttrs = isSwappable
     ? `data-swap-match="${match.id}" data-swap-slot="${slotKey}"`
     : '';
 
   if (!slot || slot.state === 'TBD') {
+    const rawSrc = slotKey === 'A' ? match.sourceA : match.sourceB;
+    const effSrc = unwrapByeSource(rawSrc, matches);
+    let tbdLabel = slot?.label || '未定';
+    if (effSrc && effSrc !== rawSrc && effSrc.matchId && matches?.[effSrc.matchId]) {
+      const refM = matches[effSrc.matchId];
+      tbdLabel = `${refM.code} ${effSrc.type === 'LOSER_OF' ? '敗者' : '勝者'}`;
+    }
     return `
       <div class="b-slot is-tbd">
         <span class="b-slot-badge">TBD</span>
-        <span class="b-slot-name">${escapeHtml(slot?.label || '未定')}</span>
+        <span class="b-slot-name">${escapeHtml(tbdLabel)}</span>
       </div>`;
   }
 
@@ -105,6 +120,7 @@ function renderMatchSlot(match, slotKey, teams, interactive, matches) {
       style="--team-color:${team.color}"
       data-slot-key="${slotKey}"
       data-team-index="${slot.teamIndex}"
+      ${isInitialSeed ? 'data-initial-seed="true"' : ''}
       ${isSwappable ? 'draggable="true"' : ''}
       ${swapAttrs}
       ${canInteract ? `data-match-id="${match.id}" data-win-slot="${slotKey}" role="button" tabindex="0" title="クリックで「${escapeHtml(team.name)}」の勝利として記録 / ドラッグで配置入れ替え"` : (isSwappable ? `title="ドラッグで「${escapeHtml(team.name)}」の配置を入れ替え"` : '')}>
@@ -268,16 +284,17 @@ function renderMatchCard(match, teams, interactive, matches, stationCtx) {
 /**
  * ラウンド列を描画
  */
-function renderRoundColumn(roundObj, matches, teams, interactive, stationCtx) {
-  // 両方BYEのみの不要な見かけ上のカードをフィルタするかそのまま出してツリー高さを揃える
-  const cardsHtml = roundObj.matchIds.map(id => {
+function renderRoundColumn(roundObj, matches, teams, interactive, stationCtx, overrideMatchIds = null, overrideTitle = null) {
+  const matchIds = overrideMatchIds ?? roundObj.matchIds;
+  const title = overrideTitle ?? roundObj.title;
+  const cardsHtml = matchIds.map(id => {
     const m = matches[id];
-    return `<div class="b-match-cell">${renderMatchCard(m, teams, interactive, matches, stationCtx)}</div>`;
+    return `<div class="b-match-cell" data-match-id="${escapeHtml(id)}">${renderMatchCard(m, teams, interactive, matches, stationCtx)}</div>`;
   }).join('');
 
   return `
     <div class="b-round-col" data-round="${roundObj.round}">
-      <div class="b-round-header">${escapeHtml(roundObj.title)}</div>
+      <div class="b-round-header">${escapeHtml(title)}</div>
       <div class="b-round-matches">
         ${cardsHtml}
       </div>
@@ -430,7 +447,15 @@ export function renderTournamentBracket(tournament, teams, {
   const { matches, winnersRounds, losersRounds, finalsRounds } = tournament;
   const stationCtx = buildStationContext(tournament, stations);
 
-  const winnersCols = winnersRounds.map(r => renderRoundColumn(r, matches, teams, interactive, stationCtx)).join('');
+  const visibleWinnersRounds = winnersRounds
+    .map(r => ({
+      roundObj: r,
+      matchIds: r.matchIds.filter(id => isMatchPlayable(matches[id], matches)),
+    }))
+    .filter(item => item.matchIds.length > 0);
+  const winnersCols = visibleWinnersRounds
+    .map(({ roundObj, matchIds }) => renderRoundColumn(roundObj, matches, teams, interactive, stationCtx, matchIds))
+    .join('');
 
   // Grand Finals 列（Reset が inactive でも、リセットルールが分かるように表示。不要時はコンパクトに）
   const activeFinalsRounds = finalsRounds.filter(r => {
@@ -442,12 +467,29 @@ export function renderTournamentBracket(tournament, teams, {
   });
   const finalsCols = activeFinalsRounds.map(r => renderRoundColumn(r, matches, teams, interactive, stationCtx)).join('');
 
-  const losersCols = losersRounds.map(r => renderRoundColumn(r, matches, teams, interactive, stationCtx)).join('');
+  const visibleLosersRounds = losersRounds
+    .map(r => ({
+      roundObj: r,
+      matchIds: r.matchIds.filter(id => isMatchPlayable(matches[id], matches)),
+    }))
+    .filter(item => item.matchIds.length > 0);
+  const visibleLosersTotal = visibleLosersRounds.length;
+  const losersCols = visibleLosersRounds
+    .map(({ roundObj, matchIds }, idx) => {
+      const lrNum = idx + 1;
+      const title = lrNum === visibleLosersTotal
+        ? 'Losers Final'
+        : lrNum === visibleLosersTotal - 1 && visibleLosersTotal >= 3
+          ? 'Losers Semi-Final'
+          : `Losers Round ${lrNum}`;
+      return renderRoundColumn(roundObj, matches, teams, interactive, stationCtx, matchIds, title);
+    })
+    .join('');
 
   const showWinners = filter === 'all' || filter === 'winners';
-  const showLosers = (filter === 'all' || filter === 'losers') && losersRounds.length > 0;
+  const showLosers = (filter === 'all' || filter === 'losers') && visibleLosersRounds.length > 0;
   const resolvedWinnersHint = winnersHint ?? (interactive
-    ? '⠿ ドラッグ＆ドロップで1回戦のチーム配置を入れ替え ／ クリックで勝者進出'
+    ? '⠿ ドラッグ＆ドロップで初期配置を入れ替え ／ クリックで勝者進出'
     : 'LIVE TOURNAMENT BRACKET');
   const resolvedLosersHint = losersHint ?? 'Winnersの各ラウンド敗者が交差合流・ここで敗北すると敗退（2敗失格）';
 
@@ -655,6 +697,168 @@ export function getRelativeLayoutBox(el, containerEl) {
 }
 
 /**
+ * 実戦マッチのみを描画したツリー各列の縦位置（top と高さ）を親子関係に基づいて自動整列する
+ */
+function layoutBracketTree(gridEl, tournament) {
+  if (!gridEl || !tournament || !tournament.matches) return false;
+
+  const cols = Array.from(gridEl.querySelectorAll('.b-round-col'));
+  if (cols.length === 0) return false;
+
+  const GAP = 14;
+  const nodeById = new Map();
+  const colEntries = [];
+
+  for (let colIdx = 0; colIdx < cols.length; colIdx++) {
+    const colEl = cols[colIdx];
+    const matchesWrap = colEl.querySelector('.b-round-matches');
+    if (!matchesWrap) continue;
+
+    const cells = Array.from(matchesWrap.querySelectorAll('.b-match-cell'));
+    const nodes = [];
+    for (const cellEl of cells) {
+      const matchId = cellEl.dataset.matchId || cellEl.querySelector('.b-match')?.dataset.matchId;
+      if (!matchId) continue;
+      const height = cellEl.offsetHeight;
+      if (!height) return false;
+      const node = {
+        matchId,
+        colIdx,
+        cellEl,
+        height,
+        parents: [],
+        children: [],
+        subHeight: height,
+        bandTop: 0,
+        centerY: 0,
+        top: 0,
+      };
+      nodes.push(node);
+      nodeById.set(matchId, node);
+    }
+    colEntries.push({ matchesWrap, nodes });
+  }
+
+  if (nodeById.size === 0) return false;
+
+  // 同一グリッド内の親子関係（左側の列にある実質的な供給元マッチ）を収集
+  for (const node of nodeById.values()) {
+    const m = tournament.matches[node.matchId];
+    if (!m) continue;
+    const seenParentIds = new Set();
+    for (const rawSrc of [m.sourceA, m.sourceB]) {
+      const effSrc = unwrapByeSource(rawSrc, tournament.matches);
+      if (!effSrc || (effSrc.type !== 'WINNER_OF' && effSrc.type !== 'LOSER_OF')) continue;
+      const parentId = effSrc.matchId;
+      if (!parentId || seenParentIds.has(parentId)) continue;
+      const parentNode = nodeById.get(parentId);
+      if (parentNode && parentNode.colIdx < node.colIdx) {
+        seenParentIds.add(parentId);
+        node.parents.push(parentNode);
+        parentNode.children.push(node);
+      }
+    }
+    node.parents.sort((a, b) => {
+      if (a.colIdx !== b.colIdx) return a.colIdx - b.colIdx;
+      const listA = colEntries[a.colIdx]?.nodes || [];
+      return listA.indexOf(a) - listA.indexOf(b);
+    });
+  }
+
+  // 1. 左から右へボトムアップで各サブツリーの必要高さを計算
+  for (const { nodes } of colEntries) {
+    for (const node of nodes) {
+      if (node.parents.length === 0) {
+        node.subHeight = node.height;
+      } else if (node.parents.length === 1) {
+        node.subHeight = Math.max(node.height, node.parents[0].subHeight);
+      } else {
+        const sumParents = node.parents.reduce((sum, p) => sum + p.subHeight, 0)
+          + GAP * (node.parents.length - 1);
+        node.subHeight = Math.max(node.height, sumParents);
+      }
+    }
+  }
+
+  // 2. ルートノード（同グリッド内に子を持たないノード）を上から配置し、右から左へバンドを分配
+  const roots = [];
+  for (let c = colEntries.length - 1; c >= 0; c--) {
+    for (const node of colEntries[c].nodes) {
+      if (node.children.length === 0) {
+        roots.push(node);
+      }
+    }
+  }
+  let cursorY = 0;
+  for (const root of roots) {
+    root.bandTop = cursorY;
+    cursorY += root.subHeight + GAP;
+  }
+
+  for (let c = colEntries.length - 1; c >= 0; c--) {
+    for (const node of colEntries[c].nodes) {
+      if (node.parents.length === 1) {
+        const p = node.parents[0];
+        p.bandTop = node.bandTop + (node.subHeight - p.subHeight) / 2;
+      } else if (node.parents.length >= 2) {
+        const parentsSum = node.parents.reduce((sum, p) => sum + p.subHeight, 0)
+          + GAP * (node.parents.length - 1);
+        let y = node.bandTop + (node.subHeight - parentsSum) / 2;
+        for (const p of node.parents) {
+          p.bandTop = y;
+          y += p.subHeight + GAP;
+        }
+      }
+    }
+  }
+
+  // 3. 左から右へ各ノードの中心位置・上端位置を確定し、列内の重なりを防止
+  for (const { nodes } of colEntries) {
+    let prevBottom = -GAP;
+    for (const node of nodes) {
+      if (node.parents.length === 0) {
+        node.centerY = node.bandTop + node.subHeight / 2;
+      } else if (node.parents.length === 1) {
+        node.centerY = node.parents[0].centerY;
+      } else {
+        node.centerY = (node.parents[0].centerY + node.parents[node.parents.length - 1].centerY) / 2;
+      }
+      node.top = node.centerY - node.height / 2;
+      if (node.top < prevBottom + GAP) {
+        node.top = prevBottom + GAP;
+        node.centerY = node.top + node.height / 2;
+      }
+      prevBottom = node.top + node.height;
+    }
+  }
+
+  // 4. 全体の最小 top を 0 以上に揃え、総高さを算出して DOM へ反映
+  let minTop = Infinity;
+  for (const node of nodeById.values()) {
+    if (node.top < minTop) minTop = node.top;
+  }
+  const shiftY = minTop < 0 ? -minTop : 0;
+
+  let maxBottom = 0;
+  for (const node of nodeById.values()) {
+    node.top += shiftY;
+    const bottom = node.top + node.height;
+    if (bottom > maxBottom) maxBottom = bottom;
+  }
+  const totalHeight = Math.ceil(maxBottom);
+
+  for (const { matchesWrap, nodes } of colEntries) {
+    matchesWrap.classList.add('is-positioned');
+    matchesWrap.style.height = `${totalHeight}px`;
+    for (const node of nodes) {
+      node.cellEl.style.top = `${Math.round(node.top * 10) / 10}px`;
+    }
+  }
+
+  return true;
+}
+
+/**
  * トーナメントツリー内の各マッチ間を線で結び、勝利確定箇所は線が伸びるアニメーションを描画する
  * @param {HTMLElement} mountEl - トーナメント表のマウント要素
  * @param {Object|null} tournament - state.tournament
@@ -668,6 +872,8 @@ export function renderBracketConnectors(mountEl, tournament, teams = [], prevSna
   const grids = mountEl.querySelectorAll('.b-tree-grid');
 
   grids.forEach((gridEl) => {
+    layoutBracketTree(gridEl, tournament);
+
     const svgEl = gridEl.querySelector('.b-connectors-svg');
     if (!svgEl) return;
 
@@ -688,8 +894,9 @@ export function renderBracketConnectors(mountEl, tournament, teams = [], prevSna
       if (!targetMatchEl) continue;
 
       const checkAndBuildConnector = (sourceDef, slotKey) => {
-        if (!sourceDef || (sourceDef.type !== 'WINNER_OF' && sourceDef.type !== 'LOSER_OF')) return;
-        const srcId = sourceDef.matchId;
+        const effectiveDef = unwrapByeSource(sourceDef, tournament.matches);
+        if (!effectiveDef || (effectiveDef.type !== 'WINNER_OF' && effectiveDef.type !== 'LOSER_OF')) return;
+        const srcId = effectiveDef.matchId;
         const srcMatch = tournament.matches[srcId];
         if (!srcMatch) return;
 
@@ -700,7 +907,7 @@ export function renderBracketConnectors(mountEl, tournament, teams = [], prevSna
         // スタート座標: ソースマッチが勝利確定している場合は勝利スロットの右端中央、未確定ならマッチカードの右端中央
         let startAnchorEl = srcMatchEl;
         const srcWinSlotEl = srcMatchEl.querySelector('.b-slot.is-winner');
-        if (srcWinSlotEl && sourceDef.type === 'WINNER_OF') {
+        if (srcWinSlotEl && effectiveDef.type === 'WINNER_OF') {
           startAnchorEl = srcWinSlotEl;
         }
         const srcBox = getRelativeLayoutBox(startAnchorEl, gridEl);
@@ -745,9 +952,9 @@ export function renderBracketConnectors(mountEl, tournament, teams = [], prevSna
 
         // ソースの試合が決着しており、チームが次枠へ進出しているか判定
         let advancedTeamIndex = null;
-        if (sourceDef.type === 'WINNER_OF' && (srcMatch.status === 'completed' || srcMatch.status === 'bye')) {
+        if (effectiveDef.type === 'WINNER_OF' && (srcMatch.status === 'completed' || srcMatch.status === 'bye')) {
           advancedTeamIndex = srcMatch.winnerTeamIndex;
-        } else if (sourceDef.type === 'LOSER_OF' && srcMatch.status === 'completed') {
+        } else if (effectiveDef.type === 'LOSER_OF' && srcMatch.status === 'completed') {
           advancedTeamIndex = srcMatch.loserTeamIndex;
         }
 
@@ -765,9 +972,9 @@ export function renderBracketConnectors(mountEl, tournament, teams = [], prevSna
           let isJustAdvanced = false;
           if (isSameTournament && prevSnap.matches[srcId]) {
             const prevSrc = prevSnap.matches[srcId];
-            if (sourceDef.type === 'WINNER_OF') {
+            if (effectiveDef.type === 'WINNER_OF') {
               isJustAdvanced = prevSrc.status !== 'completed' || prevSrc.winnerTeamIndex !== advancedTeamIndex;
-            } else if (sourceDef.type === 'LOSER_OF') {
+            } else if (effectiveDef.type === 'LOSER_OF') {
               isJustAdvanced = prevSrc.status !== 'completed' || prevSrc.loserTeamIndex !== advancedTeamIndex;
             }
           }

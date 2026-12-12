@@ -290,6 +290,51 @@ export function createDoubleEliminationTournament(teams, { shuffle = true, seedT
     { round: 2, title: 'Grand Finals Reset', matchIds: ['GF-M2'] },
   ];
 
+  // 実戦マッチ（2チームが対戦する試合）のみを対象に連番コード・番号・タイトルを正規化
+  let playableSeq = 1;
+  for (const r of winnersRounds) {
+    for (const id of r.matchIds) {
+      const m = matches[id];
+      if (isMatchPlayable(m, matches)) {
+        m.code = `W${playableSeq}`;
+        m.number = playableSeq++;
+      } else {
+        m.code = 'BYE';
+        m.number = 0;
+      }
+    }
+  }
+
+  const visibleLosersRounds = losersRounds.filter(r =>
+    r.matchIds.some(id => isMatchPlayable(matches[id], matches))
+  );
+  const visibleLosersTotal = visibleLosersRounds.length;
+  visibleLosersRounds.forEach((r, idx) => {
+    const visibleLr = idx + 1;
+    const roundTitle = visibleLr === visibleLosersTotal
+      ? 'Losers Final'
+      : visibleLr === visibleLosersTotal - 1 && visibleLosersTotal >= 3
+        ? 'Losers Semi-Final'
+        : `Losers Round ${visibleLr}`;
+    r.title = roundTitle;
+    let mIdx = 0;
+    for (const id of r.matchIds) {
+      const m = matches[id];
+      if (isMatchPlayable(m, matches)) {
+        mIdx++;
+        m.code = `L${visibleLr}-${mIdx}`;
+        m.number = playableSeq++;
+        m.roundTitle = roundTitle;
+      } else {
+        m.code = 'BYE';
+        m.number = 0;
+      }
+    }
+  });
+
+  gfMatch.number = playableSeq++;
+  gfResetMatch.number = playableSeq++;
+
   const tournament = {
     createdAt: Date.now(),
     teamCount: count,
@@ -308,23 +353,85 @@ export function createDoubleEliminationTournament(teams, { shuffle = true, seedT
 }
 
 /**
+ * ソースが構造的に常に BYE になるかどうかを判定する
+ */
+export function isSourceAlwaysBye(source, matches, visited = new Set()) {
+  if (!source) return true;
+  if (source.type === 'BYE') return true;
+  if (source.type === 'TEAM') return false;
+  if (!matches || !source.matchId) return false;
+
+  const visitKey = `${source.type}:${source.matchId}`;
+  if (visited.has(visitKey)) return false;
+  const nextVisited = new Set(visited);
+  nextVisited.add(visitKey);
+
+  const refMatch = matches[source.matchId];
+  if (!refMatch) return false;
+
+  if (source.type === 'WINNER_OF') {
+    return isSourceAlwaysBye(refMatch.sourceA, matches, nextVisited)
+      && isSourceAlwaysBye(refMatch.sourceB, matches, nextVisited);
+  }
+  if (source.type === 'LOSER_OF') {
+    return isSourceAlwaysBye(refMatch.sourceA, matches, nextVisited)
+      || isSourceAlwaysBye(refMatch.sourceB, matches, nextVisited);
+  }
+  return false;
+}
+
+/**
+ * 2チームが実際に対戦する実戦マッチかどうかを判定する（1チームのみBYEや両側BYEは false）
+ */
+export function isMatchPlayable(match, matches) {
+  if (!match) return false;
+  if (match.id === 'GF-M2') return true;
+  return !isSourceAlwaysBye(match.sourceA, matches)
+    && !isSourceAlwaysBye(match.sourceB, matches);
+}
+
+/**
+ * 片側のみ BYE の不戦勝マッチを透過し、実質的な供給元ソースを返す
+ */
+export function unwrapByeSource(source, matches, visited = new Set()) {
+  if (!source || source.type !== 'WINNER_OF' || !matches || !source.matchId) {
+    return source;
+  }
+  if (visited.has(source.matchId)) return source;
+  const refMatch = matches[source.matchId];
+  if (!refMatch) return source;
+
+  const byeA = isSourceAlwaysBye(refMatch.sourceA, matches);
+  const byeB = isSourceAlwaysBye(refMatch.sourceB, matches);
+
+  if (byeA !== byeB) {
+    const nextVisited = new Set(visited);
+    nextVisited.add(source.matchId);
+    const activeSrc = byeA ? refMatch.sourceB : refMatch.sourceA;
+    return unwrapByeSource(activeSrc, matches, nextVisited);
+  }
+  return source;
+}
+
+/**
  * ソース定義（TEAM / BYE / WINNER_OF / LOSER_OF）からスロットの状態を解決する
  * @returns {{ state: 'TEAM'|'BYE'|'TBD', teamIndex: number|null, label: string }}
  */
 function resolveSlotSource(source, matches) {
-  if (!source) return { state: 'TBD', teamIndex: null, label: 'TBD' };
+  const effectiveSource = unwrapByeSource(source, matches);
+  if (!effectiveSource) return { state: 'TBD', teamIndex: null, label: 'TBD' };
 
-  if (source.type === 'TEAM') {
-    return { state: 'TEAM', teamIndex: source.teamIndex, seed: source.seed || null, label: '' };
+  if (effectiveSource.type === 'TEAM') {
+    return { state: 'TEAM', teamIndex: effectiveSource.teamIndex, seed: effectiveSource.seed || null, label: '' };
   }
-  if (source.type === 'BYE') {
+  if (effectiveSource.type === 'BYE' || isSourceAlwaysBye(effectiveSource, matches)) {
     return { state: 'BYE', teamIndex: null, seed: null, label: 'BYE' };
   }
 
-  const refMatch = matches[source.matchId];
+  const refMatch = matches[effectiveSource.matchId];
   if (!refMatch) return { state: 'TBD', teamIndex: null, label: 'TBD' };
 
-  if (source.type === 'WINNER_OF') {
+  if (effectiveSource.type === 'WINNER_OF') {
     if (refMatch.status === 'completed' || refMatch.status === 'bye') {
       if (refMatch.winnerTeamIndex !== null && refMatch.winnerTeamIndex !== undefined) {
         return { state: 'TEAM', teamIndex: refMatch.winnerTeamIndex, label: '' };
@@ -334,7 +441,7 @@ function resolveSlotSource(source, matches) {
     return { state: 'TBD', teamIndex: null, label: `${refMatch.code} 勝者` };
   }
 
-  if (source.type === 'LOSER_OF') {
+  if (effectiveSource.type === 'LOSER_OF') {
     if (refMatch.status === 'completed' || refMatch.status === 'bye') {
       if (refMatch.loserTeamIndex !== null && refMatch.loserTeamIndex !== undefined) {
         return { state: 'TEAM', teamIndex: refMatch.loserTeamIndex, label: '' };

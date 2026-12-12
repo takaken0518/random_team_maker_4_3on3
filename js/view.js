@@ -11,7 +11,7 @@
 
 import { decodeShareSnapshot, parseViewerHashOrSearch } from './share-codec.js';
 import { renderTournamentBracket, renderBracketConnectors } from './bracket-renderer.js';
-import { getStationOccupancy } from './tournament-engine.js';
+import { getStationOccupancy, isMatchPlayable } from './tournament-engine.js';
 import { watchPublicSession } from './session-sync.js';
 
 const STORAGE_KEY = 'smash_3on3_draft_v1';
@@ -159,6 +159,7 @@ function getTeamTournamentStatus(teamIndex, tournament, teams) {
   const allMatches = Object.values(tournament.matches);
   const teamMatches = allMatches.filter((m) => (
     m && m.status !== 'inactive'
+    && isMatchPlayable(m, tournament.matches)
     && ((m.teamA?.state === 'TEAM' && m.teamA.teamIndex === teamIndex)
       || (m.teamB?.state === 'TEAM' && m.teamB.teamIndex === teamIndex))
   ));
@@ -182,10 +183,12 @@ function getTeamTournamentStatus(teamIndex, tournament, teams) {
   const completedMatches = teamMatches
     .filter((m) => m.status === 'completed' && !m.isAutoResolved)
     .sort((a, b) => (a.number || 0) - (b.number || 0));
-  const byeMatches = teamMatches.filter((m) => m.status === 'bye');
+  const pendingMatch = teamMatches
+    .filter((m) => m.status === 'pending')
+    .sort((a, b) => (a.number || 0) - (b.number || 0))[0] || null;
 
-  const latestMatch = completedMatches[completedMatches.length - 1] || byeMatches[byeMatches.length - 1] || null;
-  if (!latestMatch) {
+  const latestMatch = completedMatches[completedMatches.length - 1] || null;
+  if (!latestMatch && !pendingMatch) {
     return { label: '配置待機中', badgeClass: 'is-neutral', matchId: null, bracket: null };
   }
 
@@ -200,11 +203,23 @@ function getTeamTournamentStatus(teamIndex, tournament, teams) {
     && tournament.matches['GF-M2']?.loserTeamIndex === teamIndex;
 
   if (lostInLosers || lostInGf1NoReset || lostInGf2) {
+    const refMatch = latestMatch || pendingMatch;
     return {
-      label: `敗退 (${latestMatch.code})`,
+      label: `敗退 (${refMatch.code})`,
       badgeClass: 'is-eliminated',
-      matchId: latestMatch.id,
-      bracket: latestMatch.bracket === 'losers' ? 'losers' : 'winners',
+      matchId: refMatch.id,
+      bracket: refMatch.bracket === 'losers' ? 'losers' : 'winners',
+    };
+  }
+
+  if (pendingMatch) {
+    return {
+      label: pendingMatch.bracket === 'losers'
+        ? `Losers 対戦相手待ち (${pendingMatch.code})`
+        : `対戦相手待ち (${pendingMatch.code})`,
+      badgeClass: 'is-waiting',
+      matchId: pendingMatch.id,
+      bracket: pendingMatch.bracket === 'losers' ? 'losers' : 'winners',
     };
   }
 

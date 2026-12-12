@@ -416,9 +416,9 @@ export class AnimationManager {
       card.style.setProperty('--match-stagger', `${Math.min(idx * 28, 520)}ms`);
     });
 
-    // 3. Winners Round 1（およびBYE自動進出の初期スロット）のチーム名をルーレットシャッフル → 順次ロックオン
+    // 3. Winners Round 1（および2回戦に直接登場するシード枠）のチーム名をルーレットシャッフル → 順次ロックオン
     const r1Slots = Array.from(
-      mountEl.querySelectorAll('.b-section-winners .b-round-col[data-round="1"] .b-slot.is-team')
+      mountEl.querySelectorAll('.b-section-winners .b-slot.is-team[data-initial-seed="true"]')
     );
 
     if (r1Slots.length > 0 && teams.length >= 2) {

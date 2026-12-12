@@ -2918,6 +2918,18 @@ body.hide-fighter .player-row {
   gap: 14px;
 }
 
+.b-round-matches.is-positioned {
+  position: relative;
+  display: block;
+  flex: 0 0 auto;
+}
+
+.b-round-matches.is-positioned .b-match-cell {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
 .b-match-cell {
   position: relative;
   display: flex;
