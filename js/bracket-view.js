@@ -14,7 +14,7 @@ import { createPlayer, SAMPLE_PLAYERS, recommendedTeamCount } from './participan
 import { initializeDraft } from './draft-engine.js';
 import {
   generateAndSaveTournament, updateMatchResult, swapTournamentSlots,
-  autoAssignAllStations, autoAssignStationToMatch, setMatchStation,
+  canAutoAssignStations, autoAssignAllStations, autoAssignStationToMatch, setMatchStation,
   getStationOccupancy, getUnassignedReadyMatches,
 } from './tournament-engine.js';
 import {
@@ -131,9 +131,7 @@ function render() {
   if (dom.bgLabel) dom.bgLabel.textContent = bgNames[bgMode] || bgMode;
   if (dom.interactiveLabel) dom.interactiveLabel.textContent = isInteractive ? '有効' : '閲覧のみ';
   if (dom.btnAutoStations) {
-    const { autoFreeStations } = getStationOccupancy(tournament, stations);
-    const waiting = getUnassignedReadyMatches(tournament);
-    dom.btnAutoStations.disabled = !tournament || autoFreeStations.length === 0 || waiting.length === 0;
+    dom.btnAutoStations.disabled = !canAutoAssignStations(tournament, stations);
   }
 
   if (dom.filterTabs) {

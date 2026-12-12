@@ -491,7 +491,7 @@ export function renderTournamentBracket(tournament, teams, {
   const resolvedWinnersHint = winnersHint ?? (interactive
     ? '⠿ ドラッグ＆ドロップで初期配置を入れ替え ／ クリックで勝者進出'
     : 'LIVE TOURNAMENT BRACKET');
-  const resolvedLosersHint = losersHint ?? 'Winnersの各ラウンド敗者が交差合流・ここで敗北すると敗退（2敗失格）';
+  const resolvedLosersHint = losersHint ?? '';
 
   return `
     ${renderChampionBanner(tournament, teams)}
@@ -501,7 +501,7 @@ export function renderTournamentBracket(tournament, teams, {
         <div class="b-section-header">
           <span class="b-section-tag winners-tag">UPPER BRACKET</span>
           <h2 class="b-section-title">WINNERS BRACKET &amp; GRAND FINALS</h2>
-          <span class="b-section-hint">${escapeHtml(resolvedWinnersHint)}</span>
+          ${resolvedWinnersHint ? `<span class="b-section-hint">${escapeHtml(resolvedWinnersHint)}</span>` : ''}
         </div>
         <div class="b-tree-scroll">
           <div class="b-tree-grid" data-tree-section="winners">
@@ -517,7 +517,7 @@ export function renderTournamentBracket(tournament, teams, {
         <div class="b-section-header">
           <span class="b-section-tag losers-tag">LOWER BRACKET</span>
           <h2 class="b-section-title">LOSERS BRACKET</h2>
-          <span class="b-section-hint">${escapeHtml(resolvedLosersHint)}</span>
+          ${resolvedLosersHint ? `<span class="b-section-hint">${escapeHtml(resolvedLosersHint)}</span>` : ''}
         </div>
         <div class="b-tree-scroll">
           <div class="b-tree-grid is-losers-grid" data-tree-section="losers">

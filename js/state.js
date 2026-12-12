@@ -54,7 +54,7 @@ export function normalizeStationsList(raw) {
       id,
       name,
       kind,
-      autoAssign: kind === 'free' ? false : item.autoAssign !== false,
+      autoAssign: kind === 'free' ? false : kind === 'stream' ? true : item.autoAssign !== false,
     });
   });
   return result;

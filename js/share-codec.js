@@ -272,7 +272,7 @@ export async function decodeShareSnapshot(token) {
           id: String(item[0] ?? '').trim() || `st-${idx + 1}`,
           name,
           kind,
-          autoAssign: kind === 'match',
+          autoAssign: kind !== 'free',
         };
       })
     : [];

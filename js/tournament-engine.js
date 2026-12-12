@@ -687,7 +687,10 @@ export function getStationOccupancy(tournament, stations = []) {
   const streamStations = list.filter(st => st.kind === 'stream');
   const progressionStations = list.filter(st => st.kind !== 'free');
   const freeStations = progressionStations.filter(st => !occupiedMap.has(st.id));
-  const autoFreeStations = freeStations.filter(st => st.autoAssign !== false);
+  const freeStreamStations = freeStations.filter(st => st.kind === 'stream');
+  const autoFreeStations = freeStations
+    .filter(st => st.kind === 'stream' || st.autoAssign !== false)
+    .sort((a, b) => (a.kind === 'stream' ? 0 : 1) - (b.kind === 'stream' ? 0 : 1));
 
   const stationStatuses = list.map(st => {
     const activeMatches = st.kind === 'free' ? [] : (occupiedMap.get(st.id) || []);
@@ -708,6 +711,7 @@ export function getStationOccupancy(tournament, stations = []) {
     occupiedMap,
     reservedMap,
     freeStations,
+    freeStreamStations,
     autoFreeStations,
     freePlayStations,
     streamStations,
@@ -732,54 +736,108 @@ export function getReadyMatchPriority(match) {
   return 990 + (match.round || 1);
 }
 
+const BRACKET_PRIORITY_ORDER = { winners: 0, losers: 1, finals: 2 };
+
+function compareReadyMatches(a, b) {
+  const pa = getReadyMatchPriority(a);
+  const pb = getReadyMatchPriority(b);
+  if (pa !== pb) return pa - pb;
+  const ba = BRACKET_PRIORITY_ORDER[a.bracket] ?? 9;
+  const bb = BRACKET_PRIORITY_ORDER[b.bracket] ?? 9;
+  if (ba !== bb) return ba - bb;
+  const ia = a.indexInRound ?? 0;
+  const ib = b.indexInRound ?? 0;
+  if (ia !== ib) return ia - ib;
+  return (a.number ?? 0) - (b.number ?? 0);
+}
+
 /**
  * 対戦台が未設定の進行可能 (`ready`) マッチを優先度順に取得
  */
 export function getUnassignedReadyMatches(tournament) {
   if (!tournament || !tournament.matches) return [];
-  const bracketOrder = { winners: 0, losers: 1, finals: 2 };
-
   return Object.values(tournament.matches)
     .filter(m => m && m.status === 'ready' && !m.stationId)
-    .sort((a, b) => {
-      const pa = getReadyMatchPriority(a);
-      const pb = getReadyMatchPriority(b);
-      if (pa !== pb) return pa - pb;
-      const ba = bracketOrder[a.bracket] ?? 9;
-      const bb = bracketOrder[b.bracket] ?? 9;
-      if (ba !== bb) return ba - bb;
-      const ia = a.indexInRound ?? 0;
-      const ib = b.indexInRound ?? 0;
-      if (ia !== ib) return ia - ib;
-      return (a.number ?? 0) - (b.number ?? 0);
-    });
+    .sort(compareReadyMatches);
 }
 
 /**
- * 空いている自動割当対象台を、未割当の `ready` 試合へ順番に割り当てる（ミューテーション版）
+ * 一括自動割当（または空き配信台への振り替え）が実行可能かどうかを判定
+ */
+export function canAutoAssignStations(tournament, stations = []) {
+  if (!tournament || !tournament.matches) return false;
+  const list = Array.isArray(stations) ? stations : [];
+  const { autoFreeStations, freeStreamStations } = getStationOccupancy(tournament, list);
+  if (autoFreeStations.length > 0 && getUnassignedReadyMatches(tournament).length > 0) {
+    return true;
+  }
+  if (freeStreamStations.length > 0) {
+    const stationById = new Map(list.map(st => [st.id, st]));
+    const hasMovableReadyMatch = Object.values(tournament.matches).some(m =>
+      m && m.status === 'ready' && m.stationId && stationById.get(m.stationId)?.kind !== 'stream'
+    );
+    if (hasMovableReadyMatch) return true;
+  }
+  return false;
+}
+
+/**
+ * 空いている自動割当対象台（配信台最優先）を、未割当の `ready` 試合へ順番に割り当てる（ミューテーション版）
+ * rebalanceStream が true の場合、空き配信台が残っていれば通常台に割当済みの `ready` 試合も配信台へ振り替える
  * @returns {Array<{ matchId: string, matchCode: string, stationId: string, stationName: string }>}
  */
-export function autoAssignFreeStationsInPlace(tournament, stations = []) {
+export function autoAssignFreeStationsInPlace(tournament, stations = [], { rebalanceStream = false } = {}) {
   if (!tournament || !tournament.matches) return [];
-  const { autoFreeStations } = getStationOccupancy(tournament, stations);
-  if (autoFreeStations.length === 0) return [];
-
-  const waitingMatches = getUnassignedReadyMatches(tournament);
-  if (waitingMatches.length === 0) return [];
-
+  const list = Array.isArray(stations) ? stations : [];
   const assigned = [];
-  const count = Math.min(autoFreeStations.length, waitingMatches.length);
-  for (let i = 0; i < count; i++) {
-    const st = autoFreeStations[i];
-    const match = waitingMatches[i];
-    match.stationId = st.id;
-    assigned.push({
-      matchId: match.id,
-      matchCode: match.code,
-      stationId: st.id,
-      stationName: st.name,
-    });
+
+  // Step 1: 未割当の ready 試合を配信台優先で空き台へ割り当てる
+  const { autoFreeStations } = getStationOccupancy(tournament, list);
+  const waitingMatches = getUnassignedReadyMatches(tournament);
+  if (autoFreeStations.length > 0 && waitingMatches.length > 0) {
+    const count = Math.min(autoFreeStations.length, waitingMatches.length);
+    for (let i = 0; i < count; i++) {
+      const st = autoFreeStations[i];
+      const match = waitingMatches[i];
+      match.stationId = st.id;
+      assigned.push({
+        matchId: match.id,
+        matchCode: match.code,
+        stationId: st.id,
+        stationName: st.name,
+      });
+    }
   }
+
+  // Step 2: すべての ready 試合が通常台に埋まっていて配信台だけ空いている場合、配信台へ振り替える
+  if (rebalanceStream) {
+    const { freeStreamStations } = getStationOccupancy(tournament, list);
+    if (freeStreamStations.length > 0) {
+      const stationById = new Map(list.map(st => [st.id, st]));
+      const movableMatches = Object.values(tournament.matches)
+        .filter(m => m && m.status === 'ready' && m.stationId && stationById.get(m.stationId)?.kind !== 'stream')
+        .sort((a, b) => {
+          const aZero = (a.scoreA ?? 0) === 0 && (a.scoreB ?? 0) === 0;
+          const bZero = (b.scoreA ?? 0) === 0 && (b.scoreB ?? 0) === 0;
+          if (aZero !== bZero) return aZero ? -1 : 1;
+          return compareReadyMatches(a, b);
+        });
+
+      const moveCount = Math.min(freeStreamStations.length, movableMatches.length);
+      for (let i = 0; i < moveCount; i++) {
+        const st = freeStreamStations[i];
+        const match = movableMatches[i];
+        match.stationId = st.id;
+        assigned.push({
+          matchId: match.id,
+          matchCode: match.code,
+          stationId: st.id,
+          stationName: st.name,
+        });
+      }
+    }
+  }
+
   return assigned;
 }
 
@@ -924,7 +982,7 @@ export function autoAssignAllStations() {
   if (!tournament || !tournament.matches) {
     return { tournament: null, assigned: [] };
   }
-  const assigned = autoAssignFreeStationsInPlace(tournament, stations);
+  const assigned = autoAssignFreeStationsInPlace(tournament, stations, { rebalanceStream: true });
   if (assigned.length > 0) {
     store.setState({ tournament });
   }
@@ -1067,7 +1125,7 @@ export function saveStationsConfig(rawStations, { autoAssignStations } = {}) {
 
   let assigned = [];
   if (nextAutoAssign && tournament) {
-    assigned = autoAssignFreeStationsInPlace(tournament, normalized);
+    assigned = autoAssignFreeStationsInPlace(tournament, normalized, { rebalanceStream: true });
   }
 
   store.setState({
@@ -1094,7 +1152,7 @@ export function setStationKind(stationId, nextKind) {
   if (!target) return null;
 
   target.kind = kind;
-  target.autoAssign = kind === 'match';
+  target.autoAssign = kind !== 'free';
 
   const tournament = state.tournament;
   const releasedMatchCodes = [];
@@ -1108,8 +1166,8 @@ export function setStationKind(stationId, nextKind) {
   }
 
   let assigned = [];
-  if (kind === 'match' && state.settings?.autoAssignStations && tournament) {
-    assigned = autoAssignFreeStationsInPlace(tournament, stations);
+  if (kind !== 'free' && state.settings?.autoAssignStations && tournament) {
+    assigned = autoAssignFreeStationsInPlace(tournament, stations, { rebalanceStream: kind === 'stream' });
   }
 
   store.setState({
@@ -1138,7 +1196,7 @@ export function selectPrimaryStreamStation(stationIdOrEmpty) {
     if (st.kind === 'free') continue;
     if (targetId && st.id === targetId) {
       st.kind = 'stream';
-      st.autoAssign = false;
+      st.autoAssign = true;
       streamStation = st;
     } else if (st.kind === 'stream') {
       st.kind = 'match';
@@ -1149,7 +1207,7 @@ export function selectPrimaryStreamStation(stationIdOrEmpty) {
   const tournament = state.tournament;
   let assigned = [];
   if (state.settings?.autoAssignStations && tournament) {
-    assigned = autoAssignFreeStationsInPlace(tournament, stations);
+    assigned = autoAssignFreeStationsInPlace(tournament, stations, { rebalanceStream: Boolean(streamStation) });
   }
 
   store.setState({
@@ -1177,7 +1235,7 @@ export function toggleAutoAssignStations(forceValue = null) {
   const tournament = state.tournament;
   let assigned = [];
   if (nextEnabled && tournament) {
-    assigned = autoAssignFreeStationsInPlace(tournament, nextSettings.stations || []);
+    assigned = autoAssignFreeStationsInPlace(tournament, nextSettings.stations || [], { rebalanceStream: true });
   }
 
   store.setState({

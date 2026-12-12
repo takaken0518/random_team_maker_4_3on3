@@ -417,7 +417,6 @@ function renderTournamentView() {
     emptyTitle: 'NO BRACKET YET',
     emptyDescription: 'このデータにはトーナメント表がまだ作成されていません。「チーム一覧」タブから編成をご確認ください。',
     winnersHint: '閲覧専用モード — チーム名検索で自分の対戦カードを確認できます',
-    losersHint: 'Winners各ラウンド敗者が合流・2敗で敗退',
   });
 
   applyTournamentSearchHighlight();

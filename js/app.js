@@ -25,7 +25,7 @@ import {
 } from './draft-engine.js';
 import {
   generateAndSaveTournament, updateMatchResult, resetTournamentResults, swapTournamentSlots,
-  getStationOccupancy, getUnassignedReadyMatches, autoAssignAllStations, autoAssignStationToMatch,
+  getStationOccupancy, getUnassignedReadyMatches, canAutoAssignStations, autoAssignAllStations, autoAssignStationToMatch,
   assignNextMatchToStation, setMatchStation, clearAllMatchStations, saveStationsConfig, toggleAutoAssignStations,
   setStationKind, selectPrimaryStreamStation,
 } from './tournament-engine.js';
@@ -521,7 +521,7 @@ function renderStationPanel(state) {
     dom.autoStationLabel.textContent = autoEnabled ? 'ON' : 'OFF';
   }
   if (dom.btnAutoAssignStations) {
-    dom.btnAutoAssignStations.disabled = !t || autoFreeStations.length === 0 || waitingMatches.length === 0;
+    dom.btnAutoAssignStations.disabled = !canAutoAssignStations(t, stations);
   }
   if (dom.btnClearAllStations) {
     dom.btnClearAllStations.disabled = !t || assignedCount === 0;
@@ -1097,6 +1097,14 @@ function renderStationsEditList() {
   dom.stationEditList.innerHTML = editingStations.map((st, idx) => {
     const kind = st.kind === 'stream' ? 'stream' : st.kind === 'free' ? 'free' : 'match';
     const isFree = kind === 'free';
+    const isStream = kind === 'stream';
+    const autoChecked = isStream || (!isFree && st.autoAssign !== false);
+    const autoDisabled = isFree || isStream;
+    const autoTitle = isStream
+      ? '配信台は必ず自動割当の対象（最優先）になります'
+      : isFree
+        ? 'フリー台は自動割当の対象外です'
+        : '空き台自動割当の対象に含める';
     return `
     <li class="station-edit-row" data-station-index="${idx}">
       <span class="station-edit-num">${idx + 1}</span>
@@ -1106,8 +1114,8 @@ function renderStationsEditList() {
         <option value="stream"${kind === 'stream' ? ' selected' : ''}>📺 配信台</option>
         <option value="free"${kind === 'free' ? ' selected' : ''}>🎮 フリー台</option>
       </select>
-      <label class="radio-label station-edit-auto-label" title="空き台自動割当の対象に含める">
-        <input type="checkbox" class="station-edit-auto" ${!isFree && st.autoAssign !== false ? 'checked' : ''} ${isFree ? 'disabled' : ''}>
+      <label class="radio-label station-edit-auto-label" title="${autoTitle}">
+        <input type="checkbox" class="station-edit-auto" ${autoChecked ? 'checked' : ''} ${autoDisabled ? 'disabled' : ''}>
         <span>自動</span>
       </label>
       <button type="button" class="btn btn-danger btn-icon station-edit-delete" data-delete-station="${idx}" aria-label="${escapeHtml(st.name)}を削除">削除</button>
@@ -1143,7 +1151,7 @@ function handleAddStreamStation() {
     id: createUniqueStationId('stream'),
     name,
     kind: 'stream',
-    autoAssign: false,
+    autoAssign: true,
   });
   renderStationsEditList();
   if (dom.stationEditList) {
@@ -1186,7 +1194,9 @@ function handleStationAddSubmit(e) {
   const kind = dom.inputStationKind?.value || 'match';
   const autoAssign = kind === 'free'
     ? false
-    : (dom.inputStationAuto ? dom.inputStationAuto.checked : true);
+    : kind === 'stream'
+      ? true
+      : (dom.inputStationAuto ? dom.inputStationAuto.checked : true);
   editingStations.push({
     id: createUniqueStationId(kind === 'stream' ? 'stream' : kind === 'free' ? 'free' : 'st'),
     name,
@@ -1215,7 +1225,11 @@ function handleSaveStations() {
       if (trimmed) editingStations[idx].name = trimmed;
       if (kindSelect) editingStations[idx].kind = kindSelect.value;
       if (autoInput) {
-        editingStations[idx].autoAssign = editingStations[idx].kind === 'free' ? false : autoInput.checked;
+        editingStations[idx].autoAssign = editingStations[idx].kind === 'free'
+          ? false
+          : editingStations[idx].kind === 'stream'
+            ? true
+            : autoInput.checked;
       }
     }
   });
@@ -1591,7 +1605,10 @@ async function initApp() {
       sound.init();
       sound.playDecodeBlip();
       if (res.streamStation) {
-        showToast(`📺 「${res.streamStation.name}」を配信台に設定しました`);
+        const extra = res.assigned.length > 0
+          ? `（${res.assigned.map(a => `${a.matchCode}→${a.stationName}`).join(' / ')} に割当）`
+          : '';
+        showToast(`📺 「${res.streamStation.name}」を配信台に設定しました${extra}`);
       } else {
         showToast('配信台の指定を解除しました');
       }
@@ -1747,9 +1764,12 @@ async function initApp() {
         if (kind === 'free') {
           dom.inputStationAuto.checked = false;
           dom.inputStationAuto.disabled = true;
+        } else if (kind === 'stream') {
+          dom.inputStationAuto.checked = true;
+          dom.inputStationAuto.disabled = true;
         } else {
           dom.inputStationAuto.disabled = false;
-          dom.inputStationAuto.checked = kind === 'match';
+          dom.inputStationAuto.checked = true;
         }
       }
     });
@@ -1773,7 +1793,7 @@ async function initApp() {
       if (e.target.classList.contains('station-edit-kind')) {
         const nextKind = e.target.value;
         editingStations[idx].kind = nextKind;
-        editingStations[idx].autoAssign = nextKind === 'match';
+        editingStations[idx].autoAssign = nextKind !== 'free';
         renderStationsEditList();
         return;
       }
