@@ -12,7 +12,7 @@
 import { decodeShareSnapshot, parseViewerHashOrSearch } from './share-codec.js';
 import {
   renderTournamentBracket, renderBracketConnectors,
-  openResultModal, isResultModalOpen, syncResultModalIfOpen,
+  openResultModal, isResultModalOpen, syncResultModalIfOpen, triggerResultImageDownload,
 } from './bracket-renderer.js';
 import { getStationOccupancy, isMatchPlayable } from './tournament-engine.js';
 import { watchPublicSession } from './session-sync.js';
@@ -429,7 +429,11 @@ function renderTournamentView() {
       renderBracketConnectors(dom.bracketMount, tournament, teams, null);
     });
   }
-  syncResultModalIfOpen(tournament, teams);
+  syncResultModalIfOpen(tournament, teams, {
+    title: viewerState.sessionTitle || '',
+    showFighter: viewerState.showFighter,
+    onNotify: showToast,
+  });
 }
 
 function applyTournamentSearchHighlight() {
@@ -1066,12 +1070,27 @@ function initViewer() {
 
   if (dom.bracketMount) {
     dom.bracketMount.addEventListener('click', (e) => {
+      const downloadBtn = e.target.closest('[data-download-result-image]');
+      if (downloadBtn) {
+        e.stopPropagation();
+        triggerResultImageDownload(viewerState.tournament, viewerState.teams, {
+          title: viewerState.sessionTitle || '',
+          showFighter: viewerState.showFighter,
+          onNotify: showToast,
+          buttonEl: downloadBtn,
+        });
+        return;
+      }
       const resultTrigger = e.target.closest('[data-open-result-modal], .b-champion-banner');
       if (!resultTrigger) return;
       const selectedText = window.getSelection?.()?.toString();
       if (selectedText && !e.target.closest('[data-open-result-modal]')) return;
       e.stopPropagation();
-      openResultModal(viewerState.tournament, viewerState.teams);
+      openResultModal(viewerState.tournament, viewerState.teams, {
+        title: viewerState.sessionTitle || '',
+        showFighter: viewerState.showFighter,
+        onNotify: showToast,
+      });
     });
   }
 

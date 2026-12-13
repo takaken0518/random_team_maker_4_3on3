@@ -32,7 +32,7 @@ import {
 import {
   renderTournamentBracket, renderStationChips, encodeTournamentSnapshot,
   captureBracketAnimationSnapshot, applyBracketProgressionAnimations, renderBracketConnectors,
-  openResultModal, isResultModalOpen, syncResultModalIfOpen,
+  openResultModal, isResultModalOpen, syncResultModalIfOpen, triggerResultImageDownload,
 } from './bracket-renderer.js';
 import { buildViewerUrl } from './share-codec.js';
 import { renderQrSvg, renderQrDataUrl } from './qr-code.js';
@@ -585,7 +585,11 @@ function renderTournamentSection(state) {
   }
   renderBracketConnectors(dom.tournamentBracketMount, t, state.teams, prevSnap);
   lastBracketSnapshot = captureBracketAnimationSnapshot(t);
-  syncResultModalIfOpen(t, state.teams);
+  syncResultModalIfOpen(t, state.teams, {
+    title: sessionSync.getInfo().title || '',
+    showFighter: state.settings?.showFighter !== false,
+    onNotify: showToast,
+  });
 }
 
 function createTournamentWithMode(mode = 'random') {
@@ -1896,13 +1900,29 @@ async function initApp() {
     });
 
     dom.tournamentBracketMount.addEventListener('click', (e) => {
+      const downloadBtn = e.target.closest('[data-download-result-image]');
+      if (downloadBtn) {
+        e.stopPropagation();
+        const latest = store.getState();
+        triggerResultImageDownload(latest.tournament, latest.teams, {
+          title: sessionSync.getInfo().title || '',
+          showFighter: latest.settings?.showFighter !== false,
+          onNotify: showToast,
+          buttonEl: downloadBtn,
+        });
+        return;
+      }
       const resultTrigger = e.target.closest('[data-open-result-modal], .b-champion-banner');
       if (resultTrigger) {
         const selectedText = window.getSelection?.()?.toString();
         if (!selectedText || e.target.closest('[data-open-result-modal]')) {
           e.stopPropagation();
           const latest = store.getState();
-          openResultModal(latest.tournament, latest.teams);
+          openResultModal(latest.tournament, latest.teams, {
+            title: sessionSync.getInfo().title || '',
+            showFighter: latest.settings?.showFighter !== false,
+            onNotify: showToast,
+          });
           return;
         }
       }

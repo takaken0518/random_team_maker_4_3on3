@@ -3,6 +3,7 @@
  */
 
 import { getStationOccupancy, computeStandings, isMatchPlayable, unwrapByeSource } from './tournament-engine.js';
+import { downloadResultImage } from './result-image.js';
 
 function escapeHtml(str) {
   return String(str ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -341,9 +342,14 @@ function renderChampionBanner(tournament, teams) {
     <div class="b-champion-banner panel is-zoomable" data-result-banner="true" style="--team-color:${champ.color}">
       <div class="b-champ-header-row">
         <div class="b-champ-crown">🏆 GRAND CHAMPION</div>
-        <button type="button" class="btn btn-accent btn-sm b-result-zoom-btn" data-open-result-modal="true" aria-label="リザルト画面を拡大表示">
-          ⤢ 拡大表示
-        </button>
+        <div class="b-champ-header-actions">
+          <button type="button" class="btn btn-secondary btn-sm b-result-download-btn" data-download-result-image="true" aria-label="リザルト画像をPNG保存">
+            💾 画像保存
+          </button>
+          <button type="button" class="btn btn-accent btn-sm b-result-zoom-btn" data-open-result-modal="true" aria-label="リザルト画面を拡大表示">
+            ⤢ 拡大表示
+          </button>
+        </div>
       </div>
       <div class="b-champ-main">
         <span class="b-champ-emblem">${escapeHtml(champ.letter)}</span>
@@ -1030,7 +1036,43 @@ const resultModalState = {
   lastFocused: null,
   keyHandlerAttached: false,
   fullscreenListenerAttached: false,
+  tournament: null,
+  teams: [],
+  title: '',
+  showFighter: undefined,
+  onNotify: null,
 };
+
+export async function triggerResultImageDownload(
+  tournament,
+  teams = [],
+  { title = '', showFighter, onNotify = null, buttonEl = null } = {}
+) {
+  const prevDisabled = buttonEl ? buttonEl.disabled : false;
+  const prevText = buttonEl ? buttonEl.textContent : '';
+  if (buttonEl) {
+    buttonEl.disabled = true;
+    buttonEl.textContent = '⏳ 生成中...';
+  }
+  try {
+    const res = await downloadResultImage(tournament, teams, { title, showFighter });
+    if (res?.ok) {
+      onNotify?.('リザルト画像を保存しました');
+    } else {
+      onNotify?.('リザルト画像の生成に失敗しました');
+    }
+    return res;
+  } catch (err) {
+    console.warn('Result image export failed:', err);
+    onNotify?.('リザルト画像の生成に失敗しました');
+    return { ok: false, reason: 'error' };
+  } finally {
+    if (buttonEl) {
+      buttonEl.disabled = prevDisabled;
+      buttonEl.textContent = prevText;
+    }
+  }
+}
 
 function renderResultMemberChips(team) {
   if (!team || !Array.isArray(team.slots)) return '';
@@ -1207,6 +1249,7 @@ function ensureResultOverlay() {
             <button type="button" class="btn btn-secondary btn-sm rz-zoom-reset-btn" data-rz-action="zoom-reset" id="rz-zoom-label" title="100%に戻す (0)">100%</button>
             <button type="button" class="btn btn-secondary btn-sm rz-zoom-btn" data-rz-action="zoom-in" title="拡大 (+)" aria-label="拡大">＋</button>
           </div>
+          <button type="button" class="btn btn-accent btn-sm rz-download-btn" data-rz-action="download" id="rz-download-btn" aria-label="リザルト画像をPNG保存">💾 画像保存</button>
           ${fsBtnHtml}
           <button type="button" class="modal-close-btn rz-close-btn" data-rz-action="close" aria-label="閉じる">&times;</button>
         </div>
@@ -1237,6 +1280,13 @@ function ensureResultOverlay() {
       setResultModalScale(resultModalState.scale - RESULT_ZOOM_STEP);
     } else if (action === 'zoom-reset') {
       setResultModalScale(1);
+    } else if (action === 'download') {
+      triggerResultImageDownload(resultModalState.tournament, resultModalState.teams, {
+        title: resultModalState.title,
+        showFighter: resultModalState.showFighter,
+        onNotify: resultModalState.onNotify,
+        buttonEl: actionBtn,
+      });
     } else if (action === 'fullscreen') {
       if (document.fullscreenElement === overlay) {
         document.exitFullscreen?.().catch(() => {});
@@ -1299,13 +1349,22 @@ export function isResultModalOpen() {
   return Boolean(resultModalState.overlayEl && resultModalState.overlayEl.classList.contains('is-active'));
 }
 
-export function openResultModal(tournament, teams = []) {
+function applyResultModalContext(tournament, teams, options = {}) {
+  resultModalState.tournament = tournament;
+  resultModalState.teams = teams;
+  if (options.title !== undefined) resultModalState.title = options.title;
+  if (options.showFighter !== undefined) resultModalState.showFighter = options.showFighter;
+  if (options.onNotify !== undefined) resultModalState.onNotify = options.onNotify;
+}
+
+export function openResultModal(tournament, teams = [], options = {}) {
   const standings = computeStandings(tournament);
   if (!standings || standings.length === 0) return false;
   const overlay = ensureResultOverlay();
   if (!isResultModalOpen()) {
     resultModalState.lastFocused = document.activeElement;
   }
+  applyResultModalContext(tournament, teams, options);
   updateResultModalContent(overlay, tournament, teams, standings);
   setResultModalScale(resultModalState.scale);
   updateResultFullscreenButton();
@@ -1333,12 +1392,13 @@ export function closeResultModal() {
   return true;
 }
 
-export function syncResultModalIfOpen(tournament, teams = []) {
+export function syncResultModalIfOpen(tournament, teams = [], options = {}) {
   if (!isResultModalOpen()) return;
   const standings = computeStandings(tournament);
   if (!standings || standings.length === 0) {
     closeResultModal();
     return;
   }
+  applyResultModalContext(tournament, teams, options);
   updateResultModalContent(resultModalState.overlayEl, tournament, teams, standings);
 }

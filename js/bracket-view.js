@@ -20,7 +20,7 @@ import {
 import {
   renderTournamentBracket, encodeTournamentSnapshot, decodeTournamentSnapshot,
   captureBracketAnimationSnapshot, applyBracketProgressionAnimations, renderBracketConnectors,
-  openResultModal, isResultModalOpen, syncResultModalIfOpen,
+  openResultModal, isResultModalOpen, syncResultModalIfOpen, triggerResultImageDownload,
 } from './bracket-renderer.js';
 import { animation } from './animation.js';
 
@@ -162,7 +162,11 @@ function render() {
     if (champTeam) animation.playChampionCelebration(champTeam);
   }
   lastBracketSnapshot = captureBracketAnimationSnapshot(tournament);
-  syncResultModalIfOpen(tournament, teams);
+  syncResultModalIfOpen(tournament, teams, {
+    title: sessionSync.getInfo().title || '',
+    showFighter: state.settings?.showFighter !== false,
+    onNotify: showToast,
+  });
 }
 
 async function init() {
@@ -304,13 +308,31 @@ async function init() {
   });
 
   dom.mount.addEventListener('click', (e) => {
+    const downloadBtn = e.target.closest('[data-download-result-image]');
+    if (downloadBtn) {
+      e.stopPropagation();
+      const currentState = store.getState();
+      const { tournament, teams } = resolveTournamentData(currentState);
+      triggerResultImageDownload(tournament, teams, {
+        title: sessionSync.getInfo().title || '',
+        showFighter: currentState.settings?.showFighter !== false,
+        onNotify: showToast,
+        buttonEl: downloadBtn,
+      });
+      return;
+    }
     const resultTrigger = e.target.closest('[data-open-result-modal], .b-champion-banner');
     if (resultTrigger) {
       const selectedText = window.getSelection?.()?.toString();
       if (!selectedText || e.target.closest('[data-open-result-modal]')) {
         e.stopPropagation();
-        const { tournament, teams } = resolveTournamentData(store.getState());
-        openResultModal(tournament, teams);
+        const currentState = store.getState();
+        const { tournament, teams } = resolveTournamentData(currentState);
+        openResultModal(tournament, teams, {
+          title: sessionSync.getInfo().title || '',
+          showFighter: currentState.settings?.showFighter !== false,
+          onNotify: showToast,
+        });
         return;
       }
     }
